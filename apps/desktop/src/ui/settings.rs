@@ -1,0 +1,413 @@
+use super::*;
+
+impl Workspace {
+    fn choice(&self, caption: &'static str, selected: bool) -> Stateful<Div> {
+        let p = self.colors;
+        center()
+            .id(caption)
+            .flex_1()
+            .gap(px(7.))
+            .h(px(35.))
+            .rounded(px(7.))
+            .bg(if selected { p.tint } else { p.paper })
+            .cursor_pointer()
+            .border_1()
+            .border_color(if selected { p.blue } else { p.edge })
+            .text_color(if selected { p.blue } else { p.text })
+            .font_weight(FontWeight::MEDIUM)
+            .when(!selected, |el| el.hover(move |s| s.bg(p.wash)))
+    }
+
+    fn account_form(
+        &self,
+        editor: &Editor,
+        existing: Option<AccountId>,
+        provider: Provider,
+        cx: &Context<Self>,
+    ) -> Div {
+        let p = self.colors;
+        let mut body = col().gap(px(8.));
+        if existing.is_none() {
+            body = body.child(
+                row().gap(px(9.)).children(
+                    [
+                        (Provider::Tos, "cloud", crate::strings::VOLCENGINE_TOS),
+                        (Provider::S3, "package", crate::strings::AMAZON_S3),
+                    ]
+                    .map(|(service, shape, caption)| {
+                        self.choice(caption, service == provider)
+                            .child(icon(
+                                shape,
+                                16.,
+                                if service == provider { p.blue } else { p.text },
+                            ))
+                            .child(caption)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(editor) = &mut this.editor
+                                    && provider != service
+                                {
+                                    editor.mode = Edit::Account(None, service);
+                                    editor.regions = vec![service.regions()[0]];
+                                    editor.error = None;
+                                    cx.notify();
+                                }
+                            }))
+                    }),
+                ),
+            );
+        }
+        body = body
+            .child(
+                label(crate::strings::ACCOUNT_NAME)
+                    .mt(px(4.))
+                    .font_weight(FontWeight::MEDIUM),
+            )
+            .child(Input::new(&editor.field));
+        if existing.is_none() {
+            body = body.child(
+                row().gap(px(12.)).children(
+                    [
+                        crate::strings::ACCESS_KEY_ID,
+                        crate::strings::SECRET_ACCESS_KEY,
+                    ]
+                    .map(|name| {
+                        col()
+                            .flex_1()
+                            .gap(px(6.))
+                            .child(label(name).font_weight(FontWeight::MEDIUM))
+                            .child(
+                                row()
+                                    .h(px(31.))
+                                    .px(px(10.))
+                                    .gap(px(7.))
+                                    .rounded(px(6.))
+                                    .bg(p.wash)
+                                    .border_1()
+                                    .border_color(p.edge)
+                                    .text_color(p.quiet)
+                                    .child(icon("lock-keyhole", 13., p.quiet))
+                                    .child(crate::strings::DEMO_ONLY),
+                            )
+                    }),
+                ),
+            );
+        }
+        body = body.child(
+            row()
+                .justify_between()
+                .mt(px(6.))
+                .child(label(crate::strings::ENABLED_REGIONS).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    label(crate::strings::REGIONS_HINT)
+                        .text_size(px(12.))
+                        .text_color(p.quiet),
+                ),
+        );
+        for pair in provider.regions().chunks(2) {
+            let mut line = row().gap(px(9.));
+            for &region in pair {
+                let selected = editor.regions.contains(&region);
+                line = line.child(
+                    self.choice(region.code, selected)
+                        .h(px(53.))
+                        .justify_start()
+                        .px(px(12.))
+                        .gap(px(10.))
+                        .child(self.checkbox(selected))
+                        .child(
+                            col().child(label(region.name)).child(
+                                label(region.code)
+                                    .text_color(p.quiet)
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_size(px(11.5)),
+                            ),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(editor) = &mut this.editor {
+                                if selected {
+                                    editor.regions.retain(|r| *r != region);
+                                } else {
+                                    editor.regions.push(region);
+                                }
+                                editor.error = None;
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            body = body.child(line);
+        }
+        let note = if existing.is_some() {
+            crate::strings::HIDE_REGION_HINT
+        } else {
+            crate::strings::OFFLINE_HINT
+        };
+        body.child(
+            label(note)
+                .text_size(px(12.))
+                .text_color(p.quiet)
+                .mt(px(3.)),
+        )
+    }
+
+    fn checkbox(&self, checked: bool) -> Div {
+        let p = self.colors;
+        center()
+            .flex_none()
+            .size(px(15.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(if checked { p.select } else { p.quiet })
+            .bg(if checked { p.select } else { p.paper })
+            .when(checked, |el| el.child(icon("check", 12., rgb(0xffffff))))
+    }
+
+    fn scope(&self, id: AccountId, region: Region) -> Div {
+        let p = self.colors;
+        row()
+            .gap(px(7.))
+            .text_color(p.text)
+            .child(dot(id))
+            .child(label(self.browser.account(id).name.clone()))
+            .child(icon("chevron-right", 14., p.quiet))
+            .child(
+                label(region.name)
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                label(region.code)
+                    .text_size(px(12.))
+                    .flex_none()
+                    .text_color(p.quiet),
+            )
+    }
+
+    fn network_form(
+        &self,
+        editor: &Editor,
+        id: AccountId,
+        region: Region,
+        cx: &Context<Self>,
+    ) -> Div {
+        let p = self.colors;
+        let account = self.browser.account(id);
+        let provider = account.provider;
+        let options = [
+            (Network::Public, "globe", crate::strings::PUBLIC),
+            (Network::Private, "lock-keyhole", crate::strings::PRIVATE),
+            (
+                Network::Custom,
+                "sliders-horizontal",
+                crate::strings::CUSTOM,
+            ),
+        ];
+        let mut body = col()
+            .gap(px(10.))
+            .child(self.scope(id, region))
+            .child(
+                label(crate::strings::NETWORK)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .mt(px(9.)),
+            )
+            .child(
+                row()
+                    .gap(px(8.))
+                    .children(options.map(|(network, shape, caption)| {
+                        let selected = editor.network == network;
+                        self.choice(caption, selected)
+                            .child(icon(shape, 15., if selected { p.blue } else { p.text }))
+                            .child(caption)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(editor) = &mut this.editor {
+                                    editor.network = network;
+                                    editor.error = None;
+                                    if network.endpoint(provider, region).is_none() {
+                                        editor
+                                            .field
+                                            .update(cx, |input, cx| input.focus(window, cx));
+                                    } else {
+                                        this.focus.focus(window, cx);
+                                    }
+                                    cx.notify();
+                                }
+                            }))
+                    })),
+            )
+            .child(
+                label(crate::strings::ENDPOINT)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .mt(px(5.)),
+            );
+        if let Some(endpoint) = editor.network.endpoint(provider, region) {
+            body = body.child(
+                row()
+                    .h(px(34.))
+                    .px(px(10.))
+                    .gap(px(7.))
+                    .rounded(px(6.))
+                    .bg(p.wash)
+                    .border_1()
+                    .border_color(p.edge)
+                    .child(
+                        label(endpoint)
+                            .font_family("Menlo")
+                            .text_size(px(12.))
+                            .flex_1(),
+                    )
+                    .child(
+                        label(crate::strings::AUTO)
+                            .text_color(p.quiet)
+                            .text_size(px(11.5)),
+                    ),
+            );
+        } else {
+            body = body.child(Input::new(&editor.field));
+        }
+        let hint = if account.list_denied {
+            crate::strings::MANUAL_ONLY
+        } else {
+            crate::strings::DISCOVERY_HINT
+        };
+        body.child(
+            row()
+                .id("discover")
+                .gap(px(10.))
+                .mt(px(9.))
+                .pt(px(15.))
+                .border_t_1()
+                .border_color(p.edge)
+                .child(self.checkbox(editor.discover && !account.list_denied))
+                .child(
+                    col()
+                        .gap(px(2.))
+                        .child(
+                            label(crate::strings::AUTO_DISCOVERY).font_weight(FontWeight::MEDIUM),
+                        )
+                        .child(label(hint).text_size(px(12.)).text_color(p.quiet)),
+                )
+                .when(!account.list_denied, |el| {
+                    el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(editor) = &mut this.editor {
+                            editor.discover ^= true;
+                            cx.notify();
+                        }
+                    }))
+                }),
+        )
+    }
+
+    pub(super) fn dialog(&self, editor: &Editor, cx: &Context<Self>) -> Div {
+        let p = self.colors;
+        let (title, button, body) = match editor.mode {
+            Edit::Account(id, provider) => {
+                let (title, button) = if id.is_some() {
+                    (
+                        crate::strings::ACCOUNT_SETTINGS,
+                        crate::strings::SAVE_CHANGES,
+                    )
+                } else {
+                    (
+                        crate::strings::ADD_CLOUD_ACCOUNT,
+                        crate::strings::ADD_ACCOUNT,
+                    )
+                };
+                (title, button, self.account_form(editor, id, provider, cx))
+            }
+            Edit::Bucket(id, region) => (
+                crate::strings::ADD_BUCKET,
+                crate::strings::ADD_AND_OPEN,
+                col()
+                    .gap(px(9.))
+                    .child(self.scope(id, region))
+                    .child(
+                        label(crate::strings::BUCKET_NAME)
+                            .mt(px(6.))
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(Input::new(&editor.field))
+                    .child(
+                        label(crate::strings::MANUAL_HINT)
+                            .text_size(px(12.))
+                            .text_color(p.quiet),
+                    ),
+            ),
+            Edit::Network(id, region) => (
+                crate::strings::REGION_SETTINGS,
+                crate::strings::SAVE_CHANGES,
+                self.network_form(editor, id, region, cx),
+            ),
+            _ => unreachable!("inline editors have no dialog"),
+        };
+        center()
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x131f354e))
+            .occlude()
+            .child(
+                col()
+                    .w(px(474.))
+                    .max_h_full()
+                    .p(px(24.))
+                    .gap(px(17.))
+                    .rounded(px(15.))
+                    .shadow_lg()
+                    .bg(p.paper)
+                    .child(
+                        row()
+                            .justify_between()
+                            .flex_none()
+                            .child(
+                                label(title)
+                                    .text_size(px(18.))
+                                    .line_height(px(24.))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(self.tool("x", crate::strings::CLOSE, Command::Cancel, cx)),
+                    )
+                    .child(
+                        div()
+                            .id("form-body")
+                            .overflow_y_scroll()
+                            .min_h_0()
+                            .child(body),
+                    )
+                    .when_some(editor.error, |el, error| {
+                        el.child(label(error).flex_none().text_color(rgb(0xde5341)))
+                    })
+                    .child(
+                        row()
+                            .justify_end()
+                            .gap(px(10.))
+                            .flex_none()
+                            .child(
+                                center()
+                                    .id("cancel")
+                                    .h(px(32.))
+                                    .px(px(15.))
+                                    .cursor_pointer()
+                                    .rounded(px(7.))
+                                    .border_1()
+                                    .border_color(p.edge)
+                                    .hover(move |s| s.bg(p.hover))
+                                    .child(crate::strings::CANCEL)
+                                    .on_click(Self::click(Command::Cancel, cx)),
+                            )
+                            .child(
+                                center()
+                                    .id("submit")
+                                    .h(px(32.))
+                                    .px(px(16.))
+                                    .bg(p.select)
+                                    .rounded(px(7.))
+                                    .cursor_pointer()
+                                    .text_color(white())
+                                    .child(button)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.submit(window, cx)),
+                                    ),
+                            ),
+                    ),
+            )
+    }
+}

@@ -1,0 +1,469 @@
+mod chrome;
+mod settings;
+use crate::regions::{Network, Region};
+mod inspector;
+mod pane;
+mod style;
+
+use crate::{
+    browser::{AccountId, Browser, Column, Location, Provider},
+    sample::Listing,
+};
+use gpui_kit::{
+    component::{
+        ActiveTheme, ThemeMode,
+        input::{Input, InputEvent, InputState},
+        tooltip::Tooltip,
+    },
+    prelude::*,
+    *,
+};
+use std::collections::HashSet;
+use style::*;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Edit {
+    Path,
+    Filter,
+    Account(Option<AccountId>, Provider),
+    Bucket(AccountId, Region),
+    Network(AccountId, Region),
+}
+
+impl Edit {
+    fn modal(self) -> bool {
+        !matches!(self, Self::Path | Self::Filter)
+    }
+}
+
+struct Editor {
+    mode: Edit,
+    field: Entity<InputState>,
+    regions: Vec<Region>,
+    network: Network,
+    discover: bool,
+    error: Option<&'static str>,
+    _events: Subscription,
+}
+
+pub struct Workspace {
+    browser: Browser,
+    focus: FocusHandle,
+    sidebar: bool,
+    inspector: bool,
+    collapsed: HashSet<AccountId>,
+    folded_regions: HashSet<(AccountId, Region)>,
+    tree_scroll: ScrollHandle,
+    colors: Palette,
+    editor: Option<Editor>,
+    details: bool,
+}
+
+#[derive(Clone)]
+enum Command {
+    Focus(usize),
+    Close(usize),
+    New,
+    AddAccount,
+    ManageAccount(AccountId),
+    AddBucket(AccountId, Region),
+    RegionSettings(AccountId, Region),
+    Fold(AccountId, Region),
+    Open(Location),
+    Toggle(AccountId),
+    Theme,
+    Sidebar,
+    Inspector,
+    Split,
+    Favorite(usize),
+    History(usize, bool),
+    Refresh(usize),
+    BeginEdit(usize, Edit),
+    Sort(usize, Column),
+    Navigate(usize, Location),
+    Copy(String),
+    Details,
+    Cancel,
+}
+
+impl Workspace {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        Self {
+            browser: Browser::new(),
+            focus,
+            sidebar: true,
+            inspector: true,
+            collapsed: HashSet::new(),
+            folded_regions: HashSet::new(),
+            tree_scroll: ScrollHandle::new(),
+            colors: Palette::new(cx.theme().is_dark()),
+            editor: None,
+            details: false,
+        }
+    }
+
+    fn edit(&mut self, mode: Edit, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.browser.current();
+        let mut regions = vec![];
+        let mut network = Network::Public;
+        let mut discover = true;
+        let (value, hint) = match mode {
+            Edit::Filter => (tab.filter.clone(), crate::strings::FILTER_THIS_FOLDER),
+            Edit::Path => (self.browser.uri(&tab.loc), crate::strings::PATH_HINT),
+            Edit::Account(existing, provider) => {
+                let name = if let Some(id) = existing {
+                    let account = self.browser.account(id);
+                    regions = account
+                        .regions
+                        .iter()
+                        .filter(|c| c.enabled)
+                        .map(|c| c.region)
+                        .collect();
+                    account.name.clone()
+                } else {
+                    regions.push(provider.regions()[0]);
+                    String::new()
+                };
+                (name, crate::strings::NAME_HINT)
+            }
+            Edit::Bucket(..) => (String::new(), crate::strings::BUCKET_HINT),
+            Edit::Network(id, region) => {
+                let config = self
+                    .browser
+                    .account(id)
+                    .config(region)
+                    .expect("configured region");
+                network = config.network;
+                discover = config.discover;
+                (
+                    config.custom_endpoint.clone(),
+                    crate::strings::ENDPOINT_HINT,
+                )
+            }
+        };
+        let field = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(hint)
+                .default_value(value)
+        });
+        let events = cx.subscribe_in(&field, window, |this, field, event, window, cx| {
+            let Some(editor) = &mut this.editor else {
+                return;
+            };
+
+            match event {
+                InputEvent::Change => {
+                    editor.error = None;
+                    if editor.mode == Edit::Filter {
+                        this.browser
+                            .current_mut()
+                            .filter(field.read(cx).value().to_string());
+                    }
+                }
+                InputEvent::PressEnter { .. } => this.submit(window, cx),
+                _ => return,
+            }
+            cx.notify();
+        });
+        if !matches!(mode, Edit::Network(..)) || network == Network::Custom {
+            field.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.select_all(window, cx);
+            });
+        }
+        self.editor = Some(Editor {
+            mode,
+            field,
+            regions,
+            network,
+            discover,
+            error: None,
+            _events: events,
+        });
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let value = editor.field.read(cx).value();
+        let result = match editor.mode {
+            Edit::Filter => Ok(()),
+            Edit::Path => self.browser.go(&value),
+            Edit::Account(existing, provider) => self
+                .browser
+                .save_account(existing, provider, &value, &editor.regions)
+                .map(|id| {
+                    self.sidebar = true;
+                    self.collapsed.remove(&id);
+                    if existing.is_none() {
+                        self.tree_scroll.scroll_to_bottom();
+                    }
+                }),
+            Edit::Bucket(id, region) => self.browser.add_bucket(id, region, &value).map(|()| {
+                self.collapsed.remove(&id);
+                self.folded_regions.remove(&(id, region));
+            }),
+            Edit::Network(id, region) => {
+                self.browser
+                    .save_network(id, region, editor.network, &value, editor.discover)
+            }
+        };
+        if let Err(error) = result {
+            editor.error = Some(error);
+            cx.notify();
+            return;
+        }
+        self.editor = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn dispatch(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
+        use Command::*;
+        if matches!(cmd, Cancel)
+            && !self.details
+            && self.editor.as_ref().is_none_or(|e| e.mode == Edit::Filter)
+            && !self.browser.current().filter.is_empty()
+        {
+            self.browser.current_mut().filter(String::new());
+        }
+        self.editor = None;
+        self.focus.focus(window, cx);
+        self.details = matches!(cmd, Details) && !self.details;
+        let browser = &mut self.browser;
+        match cmd {
+            Focus(i) => browser.focus(i),
+            Close(i) => {
+                if browser.tabs.len() == 1 {
+                    window.remove_window()
+                } else {
+                    browser.close(i)
+                }
+            }
+            New => browser.add(browser.current().loc.clone()),
+            AddAccount => self.edit(Edit::Account(None, Provider::Tos), window, cx),
+            ManageAccount(id) => {
+                let provider = browser.account(id).provider;
+                self.edit(Edit::Account(Some(id), provider), window, cx);
+            }
+            AddBucket(id, region) => self.edit(Edit::Bucket(id, region), window, cx),
+            RegionSettings(id, region) => self.edit(Edit::Network(id, region), window, cx),
+            Fold(id, region) => {
+                if !self.folded_regions.remove(&(id, region)) {
+                    self.folded_regions.insert((id, region));
+                }
+            }
+            Open(loc) => browser.open(loc),
+            Toggle(a) => {
+                if !self.collapsed.remove(&a) {
+                    self.collapsed.insert(a);
+                }
+            }
+            Theme => {
+                let mode = if cx.theme().is_dark() {
+                    ThemeMode::Light
+                } else {
+                    ThemeMode::Dark
+                };
+                gpui_kit::component::Theme::change(mode, Some(window), cx);
+            }
+            Sidebar => self.sidebar ^= true,
+            Inspector => self.inspector ^= true,
+            Split => {
+                browser.split();
+                if browser.pair.is_some() && window.viewport_size().width <= px(1280.) {
+                    self.inspector = false;
+                }
+            }
+            Favorite(i) => {
+                browser.focus(i);
+                browser.favorite(browser.current().loc.clone());
+            }
+            History(i, next) => {
+                browser.focus(i);
+                browser.current_mut().history(next);
+            }
+            Refresh(i) => {
+                browser.focus(i);
+                browser.current_mut().refresh();
+            }
+            Sort(i, col) => {
+                browser.focus(i);
+                browser.current_mut().sort_by(col);
+            }
+            BeginEdit(i, mode) => {
+                browser.focus(i);
+                self.edit(mode, window, cx);
+            }
+            Navigate(i, loc) => {
+                browser.focus(i);
+                browser.current_mut().navigate(loc);
+            }
+            Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Details | Cancel => {}
+        }
+        cx.notify();
+    }
+
+    fn enter(&mut self) {
+        let tab = self.browser.current_mut();
+        if let Some(entry) = tab.selected {
+            if entry.folder() {
+                let mut loc = tab.loc.clone();
+                loc.prefix.push_str(entry.name);
+                tab.navigate(loc);
+            } else {
+                self.inspector = true;
+            }
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let i = self.browser.active;
+        let key = event.keystroke.key.as_str();
+        if self.editor.as_ref().is_some_and(|e| e.mode.modal()) && key != "escape" {
+            if key == "enter" && self.focus.is_focused(window) {
+                self.submit(window, cx);
+            }
+            return;
+        }
+        let cmd = if key == "escape" {
+            Command::Cancel
+        } else if event.keystroke.modifiers.platform {
+            match key {
+                "d" => Command::Split,
+                "i" => Command::Inspector,
+                "r" => Command::Refresh(i),
+                "l" => Command::BeginEdit(i, Edit::Path),
+                "f" => Command::BeginEdit(i, Edit::Filter),
+                "n" => Command::AddAccount,
+                "t" => Command::New,
+                "w" => Command::Close(i),
+                "[" => Command::History(i, false),
+                "]" => Command::History(i, true),
+                _ => return,
+            }
+        } else if self.editor.is_none() {
+            match key {
+                "up" => self.browser.current_mut().step(-1),
+                "down" => self.browser.current_mut().step(1),
+                "enter" => self.enter(),
+                _ => return,
+            }
+            cx.notify();
+            return;
+        } else {
+            return;
+        };
+        cx.stop_propagation();
+        self.dispatch(cmd, window, cx);
+    }
+
+    fn click(
+        cmd: Command,
+        cx: &Context<Self>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.dispatch(cmd.clone(), window, cx);
+        })
+    }
+
+    fn tool(
+        &self,
+        name: &'static str,
+        title: &'static str,
+        cmd: Command,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.colors;
+        let active = match &cmd {
+            Command::Inspector => self.inspector && name != "x",
+            Command::Split => self.browser.pair.is_some(),
+            _ => false,
+        };
+        let starred = match &cmd {
+            Command::Favorite(i) => self.browser.favorites.contains(&self.browser.tabs[*i].loc),
+            _ => false,
+        };
+        let color = if starred {
+            rgb(0xefa01a)
+        } else if active {
+            p.blue
+        } else {
+            p.text
+        };
+        center()
+            .id(title)
+            .size(px(29.))
+            .flex_none()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .when(active, |el| el.bg(p.tint))
+            .hover(move |s| s.bg(p.hover))
+            .tooltip(move |w, cx| Tooltip::new(title).build(w, cx))
+            .child(icon(name, 16., color))
+            .on_click(Self::click(cmd, cx))
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.colors = Palette::new(cx.theme().is_dark());
+        let p = self.colors;
+        let width = f32::from(window.viewport_size().width);
+        let side = if !self.sidebar {
+            0.
+        } else if width <= 1280. {
+            226.
+        } else {
+            244.
+        };
+        let info = if !self.inspector {
+            0.
+        } else if width <= 1280. {
+            245.
+        } else {
+            266.
+        };
+        let pane_width = (width - side - info) / if self.browser.pair.is_some() { 2. } else { 1. };
+        let panes = if let Some([left, right]) = self.browser.pair {
+            row()
+                .child(self.pane(left, pane_width, false, cx))
+                .child(self.pane(right, pane_width, true, cx))
+        } else {
+            row().child(self.pane(self.browser.active, pane_width, true, cx))
+        };
+        row()
+            .size_full()
+            .relative()
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::key))
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .text_color(p.ink)
+            .bg(p.paper)
+            .when(self.sidebar, |el| el.child(self.sidebar(side, cx)))
+            .child(
+                col()
+                    .flex_1()
+                    .h_full()
+                    .min_w_0()
+                    .child(self.tabs(cx))
+                    .child(
+                        row()
+                            .flex_1()
+                            .min_h_0()
+                            .child(panes.flex_1().min_w_0().h_full())
+                            .when(self.inspector, |el| el.child(self.inspector(info, cx))),
+                    )
+                    .child(self.footer(cx)),
+            )
+            .when_some(self.editor.as_ref().filter(|e| e.mode.modal()), |el, e| {
+                el.child(self.dialog(e, cx))
+            })
+    }
+}
