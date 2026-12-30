@@ -14,8 +14,11 @@ pub const SHANGHAI: Region = region("cn-shanghai", "Shanghai");
 pub const OREGON: Region = region("us-west-2", "Oregon");
 pub const VIRGINIA: Region = region("us-east-1", "N. Virginia");
 
-impl Provider {
-    pub fn regions(self) -> &'static [Region] {
+pub trait ProviderRegions {
+    fn regions(self) -> &'static [Region];
+}
+impl ProviderRegions for Provider {
+    fn regions(self) -> &'static [Region] {
         const TOS: &[Region] = &[
             BEIJING,
             SHANGHAI,
@@ -35,15 +38,12 @@ impl Provider {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Network {
-    Public,
-    Private,
-    Custom,
+pub use rummio_core::Network;
+pub trait NetworkEndpoint {
+    fn endpoint(self, provider: Provider, region: Region) -> Option<String>;
 }
-
-impl Network {
-    pub fn endpoint(self, provider: Provider, region: Region) -> Option<String> {
+impl NetworkEndpoint for Network {
+    fn endpoint(self, provider: Provider, region: Region) -> Option<String> {
         let code = region.code;
         match (provider, self) {
             (Provider::Tos, Self::Public) => Some(format!("tos-{code}.volces.com")),
@@ -81,7 +81,7 @@ impl RegionConfig {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Bucket {
     pub name: String,
     pub region: Region,

@@ -48,7 +48,16 @@ impl Workspace {
             .child(self.header(i, width, cx).border_b_1().border_color(p.edge));
         if tab.rows.is_empty() {
             let denied = tab.listing == Listing::Denied;
-            let (name, message) = if denied {
+            let failure = if let Listing::Failed(message) = &tab.listing {
+                Some(message.as_str())
+            } else {
+                None
+            };
+            let (name, message) = if let Some(error) = failure {
+                ("circle-alert", error)
+            } else if tab.listing == Listing::Pending {
+                ("loader", crate::strings::LOADING)
+            } else if denied {
                 ("lock-keyhole", crate::strings::DENIED_TITLE)
             } else if tab.filter.is_empty() {
                 ("folder-open", crate::strings::EMPTY_FOLDER)
@@ -62,7 +71,8 @@ impl Workspace {
                 .gap(px(12.))
                 .child(icon(name, 35., p.quiet))
                 .child(
-                    label(message)
+                    label(message.to_owned())
+                        .max_w_full()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(15.)),
                 )
@@ -75,7 +85,7 @@ impl Workspace {
                     .text_color(p.text)
                     .max_w_full(),
                 );
-            if denied {
+            if denied || failure.is_some() {
                 let mut loc = tab.loc.clone();
                 loc.account = AccountId::DEV;
                 empty = empty.child(
@@ -112,9 +122,9 @@ impl Workspace {
                         let tab = &this.browser.tabs[i];
                         range
                             .map(|index| {
-                                let entry = tab.rows[index];
-                                let selected = tab.selected == Some(entry);
-                                this.table_row(entry, tab.loc.account, width, selected, active)
+                                let entry = tab.rows[index].clone();
+                                let selected = tab.selected.as_ref() == Some(&entry);
+                                this.table_row(&entry, tab.loc.account, width, selected, active)
                                     .id(("entry", index))
                                     .rounded(px(6.))
                                     .when(!selected && index % 2 == 1, |el| el.bg(p.band))
@@ -122,7 +132,8 @@ impl Workspace {
                                     .on_click(cx.listener(
                                         move |this, event: &ClickEvent, window, cx| {
                                             this.dispatch(Command::Focus(i), window, cx);
-                                            this.browser.current_mut().selected = Some(entry);
+                                            this.browser.current_mut().selected =
+                                                Some(entry.clone());
                                             if event.click_count() == 2 {
                                                 this.enter();
                                             }
@@ -212,7 +223,7 @@ impl Workspace {
 
     fn table_row(
         &self,
-        entry: Entry,
+        entry: &Entry,
         account: AccountId,
         width: f32,
         selected: bool,
@@ -240,18 +251,18 @@ impl Workspace {
                     .pr(px(6.))
                     .child(glyph(entry.kind(), false))
                     .child(
-                        label(entry.name)
+                        label(entry.name.to_string())
                             .text_size(px(13.))
                             .when(!(selected && active), |el| el.text_color(p.ink)),
                     ),
             )
             .children(Self::columns(width).map(|(col, w)| {
                 Self::cell(col, w).child(label(match col {
-                    Column::Name => entry.name,
-                    Column::Size => entry.size,
-                    Column::Kind => entry.kind(),
-                    Column::Storage => entry.storage(account),
-                    Column::Modified => entry.modified,
+                    Column::Name => entry.name.to_string(),
+                    Column::Size => entry.size.to_string(),
+                    Column::Kind => entry.kind().into(),
+                    Column::Storage => entry.storage(account).into(),
+                    Column::Modified => entry.modified.to_string(),
                 }))
             }))
     }
@@ -307,7 +318,7 @@ impl Workspace {
         {
             return bar
                 .child(div().flex_1().min_w_0().child(Input::new(&editor.field)))
-                .when_some(editor.error, |el, error| {
+                .when_some(editor.error.clone(), |el, error| {
                     el.child(label(error).text_color(rgb(0xdd5344)))
                 })
                 .child(self.tool("x", crate::strings::CANCEL, Command::Cancel, cx));

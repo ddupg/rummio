@@ -1,0 +1,283 @@
+use super::{Account, Credentials, Error, Source};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::{path::PathBuf, sync::Arc};
+use zeroize::Zeroizing;
+
+trait Vault: Send + Sync {
+    fn read(&self, key: &str) -> Result<Zeroizing<Vec<u8>>, Error>;
+    fn write(&self, key: &str, value: &[u8]) -> Result<(), Error>;
+    fn delete(&self, key: &str) -> Result<(), Error>;
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+    use security_framework::passwords::{
+        delete_generic_password, get_generic_password, set_generic_password,
+    };
+    const SERVICE: &str = "com.rummio.cloud-accounts";
+    pub(super) struct Keychain;
+    impl Vault for Keychain {
+        fn read(&self, key: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
+            get_generic_password(SERVICE, key)
+                .map(Zeroizing::new)
+                .map_err(|_| Error::Credentials)
+        }
+        fn write(&self, key: &str, value: &[u8]) -> Result<(), Error> {
+            set_generic_password(SERVICE, key, value).map_err(|_| Error::Credentials)
+        }
+        fn delete(&self, key: &str) -> Result<(), Error> {
+            delete_generic_password(SERVICE, key).map_err(|_| Error::Credentials)
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct State {
+    path: PathBuf,
+    vault: Arc<dyn Vault>,
+}
+
+impl State {
+    #[cfg(target_os = "macos")]
+    pub fn local() -> Result<Self, Error> {
+        let home = std::env::home_dir().ok_or(Error::Missing)?;
+        let dir = home.join("Library/Application Support/Rummio");
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|_| Error::Missing)?;
+        Self::open(dir.join("rummio.sqlite3"), Arc::new(macos::Keychain))
+    }
+
+    fn open(path: PathBuf, vault: Arc<dyn Vault>) -> Result<Self, Error> {
+        let state = Self { path, vault };
+        state.db()?.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE IF NOT EXISTS accounts(
+                id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, revision INTEGER NOT NULL,
+                config TEXT NOT NULL, credential_ref TEXT UNIQUE NOT NULL
+             );",
+        )?;
+        Ok(state)
+    }
+
+    fn db(&self) -> Result<Connection, Error> {
+        let conn = Connection::open(&self.path)?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        Ok(conn)
+    }
+
+    pub(super) fn accounts(&self) -> Result<Vec<Account>, Error> {
+        let db = self.db()?;
+        let mut query = db.prepare("SELECT config FROM accounts ORDER BY rowid")?;
+        query
+            .query_map([], |row| row.get::<_, String>(0))?
+            .map(|json| {
+                let a: Account = serde_json::from_str(&json?).map_err(|_| Error::InvalidAccount)?;
+                a.validate()?;
+                Ok(a)
+            })
+            .collect()
+    }
+
+    pub(super) fn resolve(&self, source: &Source) -> Result<(Account, String), Error> {
+        let (config, key): (String, String) = self
+            .db()?
+            .query_row(
+                "SELECT config,credential_ref FROM accounts WHERE id=?1 AND revision=?2",
+                params![source.account, source.revision],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or(Error::Stale)?;
+        let account: Account = serde_json::from_str(&config).map_err(|_| Error::InvalidAccount)?;
+        if account.id != source.account
+            || account.revision != source.revision
+            || !key.starts_with(&format!("{}/", source.account))
+        {
+            return Err(Error::Stale);
+        }
+        account.validate()?;
+        Ok((account, key))
+    }
+
+    pub(super) fn credentials(&self, key: &str) -> Result<Credentials, Error> {
+        let data = self.vault.read(key)?;
+        serde_json::from_slice(&data).map_err(|_| Error::Credentials)
+    }
+
+    pub(super) fn save(
+        &self,
+        mut account: Account,
+        credentials: Option<Credentials>,
+    ) -> Result<Account, Error> {
+        account.validate()?;
+        let mut db = self.db()?;
+        let old = db
+            .query_row(
+                "SELECT revision,credential_ref FROM accounts WHERE id=?1",
+                [&account.id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        if old.as_ref().map_or(0, |r| r.0) != account.revision {
+            return Err(Error::Stale);
+        }
+        let previous = old.map(|r| r.1);
+        if previous
+            .as_ref()
+            .is_some_and(|key| !key.starts_with(&format!("{}/", account.id)))
+        {
+            return Err(Error::Stale);
+        }
+        account.revision += 1;
+        let config = serde_json::to_string(&account).map_err(|_| Error::InvalidAccount)?;
+        // Stage a fresh Keychain item before committing its reference. Never overwrite a live key.
+        let key = if let Some(ref secret) = credentials {
+            let key = format!("{}/{}", account.id, uuid::Uuid::new_v4());
+            let data = Zeroizing::new(serde_json::to_vec(secret).map_err(|_| Error::Credentials)?);
+            self.vault.write(&key, &data)?;
+            key
+        } else {
+            previous.clone().ok_or(Error::Credentials)?
+        };
+        let mut commit = || -> Result<(), Error> {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let changed = if previous.is_some() {
+                tx.execute("UPDATE accounts SET name=?2,revision=?3,config=?4,credential_ref=?5 WHERE id=?1 AND revision=?3-1",params![account.id,account.name,account.revision,config,key])?
+            } else {
+                tx.execute("INSERT INTO accounts(id,name,revision,config,credential_ref) VALUES (?1,?2,?3,?4,?5)",params![account.id,account.name,account.revision,config,key])?
+            };
+            if changed != 1 {
+                return Err(Error::Stale);
+            }
+            tx.commit()?;
+            Ok(())
+        };
+        if let Err(error) = commit() {
+            if credentials.is_some() {
+                let _ = self.vault.delete(&key);
+            }
+            return Err(error);
+        }
+        if let Some(old) = previous
+            && old != key
+        {
+            let _ = self.vault.delete(&old);
+        }
+        Ok(account)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Bucket, Network, Provider, Region};
+    use std::{collections::HashMap, sync::Mutex};
+
+    #[derive(Default)]
+    struct FakeVault(Mutex<HashMap<String, Vec<u8>>>);
+    impl Vault for FakeVault {
+        fn read(&self, key: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
+            self.0
+                .lock()
+                .unwrap()
+                .get(key)
+                .cloned()
+                .map(Zeroizing::new)
+                .ok_or(Error::Credentials)
+        }
+        fn write(&self, key: &str, value: &[u8]) -> Result<(), Error> {
+            self.0.lock().unwrap().insert(key.into(), value.to_vec());
+            Ok(())
+        }
+        fn delete(&self, key: &str) -> Result<(), Error> {
+            self.0.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+    fn account(name: &str) -> Account {
+        let mut account = Account::new(name.into(), Provider::Tos);
+        account.regions.push(Region {
+            code: "cn-beijing".into(),
+            enabled: true,
+            network: Network::Public,
+            custom_endpoint: String::new(),
+            discover: true,
+        });
+        account.buckets.push(Bucket {
+            name: "example".into(),
+            region: "cn-beijing".into(),
+            manual: true,
+        });
+        account
+    }
+    fn example() -> Credentials {
+        Credentials::new("test".into(), "fixture-only".into(), String::new()).unwrap()
+    }
+
+    #[test]
+    fn restart_and_rotation_keep_same_bucket_accounts_separate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("state.db");
+        let vault = Arc::new(FakeVault::default());
+        let state = State::open(file.clone(), vault.clone()).unwrap();
+        let a = state.save(account("first"), Some(example())).unwrap();
+        let b = state.save(account("second"), Some(example())).unwrap();
+        let reopened = State::open(file.clone(), vault.clone()).unwrap();
+        assert_eq!(reopened.accounts().unwrap(), vec![a.clone(), b.clone()]);
+        let source = |a: &Account| Source {
+            account: a.id.clone(),
+            revision: a.revision,
+            bucket: "example".into(),
+        };
+        let (_, old) = state.resolve(&source(&a)).unwrap();
+        let (_, other) = state.resolve(&source(&b)).unwrap();
+        assert_ne!(old, other);
+        let updated = state.save(a.clone(), Some(example())).unwrap();
+        assert!(matches!(state.resolve(&source(&a)), Err(Error::Stale)));
+        assert!(matches!(state.save(a, Some(example())), Err(Error::Stale)));
+        let (_, new) = state.resolve(&source(&updated)).unwrap();
+        assert_ne!(new, old);
+        assert!(state.credentials(&old).is_err());
+        vault.delete(&new).unwrap();
+        assert!(matches!(state.credentials(&new), Err(Error::Credentials)));
+        assert!(state.credentials(&other).is_ok());
+        assert!(!String::from_utf8_lossy(&std::fs::read(file).unwrap()).contains("fixture-only"));
+    }
+
+    #[test]
+    fn rotation_rejects_a_reference_owned_by_another_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(FakeVault::default());
+        let state = State::open(dir.path().join("db"), vault.clone()).unwrap();
+        let first = state.save(account("one"), Some(example())).unwrap();
+        state
+            .db()
+            .unwrap()
+            .execute("UPDATE accounts SET credential_ref='other/key'", [])
+            .unwrap();
+        assert!(matches!(
+            state.save(first, Some(example())),
+            Err(Error::Stale)
+        ));
+        assert_eq!(vault.0.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn failed_database_insert_removes_staged_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(FakeVault::default());
+        let state = State::open(dir.path().join("db"), vault.clone()).unwrap();
+        assert!(matches!(
+            state.save(account("one"), None),
+            Err(Error::Credentials)
+        ));
+        state.save(account("one"), Some(example())).unwrap();
+        assert!(state.save(account("one"), Some(example())).is_err());
+        assert_eq!(vault.0.lock().unwrap().len(), 1);
+    }
+}

@@ -42,8 +42,11 @@ impl Workspace {
                     .on_click(Self::click(Command::Open(fav.clone()), cx)),
             );
         }
-        tree = tree.child(heading(crate::strings::CLOUD_ACCOUNTS));
+        tree = tree.child(heading(crate::strings::SAMPLE_ACCOUNTS));
         for (index, account) in self.browser.accounts.iter().enumerate() {
+            if index == 3 {
+                tree = tree.child(heading(crate::strings::CLOUD_ACCOUNTS));
+            }
             let id = AccountId(index);
             let collapsed = self.collapsed.contains(&id);
             let shape = match account.provider {

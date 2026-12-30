@@ -1,4 +1,6 @@
-use crate::regions::{BEIJING, OREGON, Region, SHANGHAI, VIRGINIA};
+use crate::regions::{BEIJING, OREGON, Region, SHANGHAI};
+use std::borrow::Cow;
+use std::sync::Arc;
 // Standalone example listings for the desktop prototype.
 use crate::browser::{AccountId, Location, Provider};
 
@@ -6,31 +8,32 @@ pub struct ListDenied;
 
 pub fn list_buckets(
     id: AccountId,
-    provider: Provider,
+    _provider: Provider,
 ) -> Result<Vec<(&'static str, Region)>, ListDenied> {
     match id {
         AccountId::DEV => Ok(vec![("robotics-lab", BEIJING), ("model-weights", SHANGHAI)]),
         AccountId::PRODUCTION => Err(ListDenied),
         AccountId::ARCHIVE => Ok(vec![("research-archive", OREGON)]),
-        _ => Ok(match provider {
-            Provider::Tos => vec![("analytics-lake", BEIJING), ("training-data", SHANGHAI)],
-            Provider::S3 => vec![("archive-data", VIRGINIA), ("research-archive", OREGON)],
-        }),
+        _ => Ok(vec![]),
     }
 }
 
 pub const TRAINING: &str = "datasets/training/";
 pub const SNAPSHOTS: &str = "snapshots/2026/";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
-    pub name: &'static str,
-    pub size: &'static str,
-    pub modified: &'static str,
+    pub name: Cow<'static, str>,
+    pub size: Cow<'static, str>,
+    pub length: Option<u64>,
+    pub modified: Cow<'static, str>,
 }
 
 impl Entry {
-    pub fn bytes(self) -> u64 {
+    pub fn bytes(&self) -> u64 {
+        if let Some(size) = self.length {
+            return size;
+        }
         let Some((amount, unit)) = self.size.split_once(' ') else {
             return 0;
         };
@@ -43,11 +46,11 @@ impl Entry {
         (amount.parse::<f64>().expect("sample size") * scale) as u64
     }
 
-    pub fn folder(self) -> bool {
+    pub fn folder(&self) -> bool {
         self.name.ends_with('/')
     }
 
-    pub fn kind(self) -> &'static str {
+    pub fn kind(&self) -> &'static str {
         if self.name.ends_with(".lance/") {
             return "Lance";
         }
@@ -64,8 +67,8 @@ impl Entry {
         }
     }
 
-    pub fn storage(self, account: AccountId) -> &'static str {
-        if self.folder() {
+    pub fn storage(&self, account: AccountId) -> &'static str {
+        if self.folder() || account.0 > AccountId::ARCHIVE.0 {
             "—"
         } else if account == AccountId::ARCHIVE {
             "Standard-IA"
@@ -81,9 +84,10 @@ const fn dir(name: &'static str) -> Entry {
 
 const fn file(name: &'static str, size: &'static str, modified: &'static str) -> Entry {
     Entry {
-        name,
-        size,
-        modified,
+        name: Cow::Borrowed(name),
+        size: Cow::Borrowed(size),
+        length: None,
+        modified: Cow::Borrowed(modified),
     }
 }
 
@@ -131,10 +135,15 @@ const VIDEOS: &[Entry] = &[
 #[derive(Debug, PartialEq)]
 pub enum Listing {
     Denied,
-    Objects(Vec<Entry>),
+    Pending,
+    Failed(String),
+    Objects(Vec<Arc<Entry>>),
 }
 
 pub fn list(loc: &Location) -> Listing {
+    if loc.account.0 > AccountId::ARCHIVE.0 {
+        return Listing::Pending;
+    }
     let prefix = loc.prefix.as_str();
     if (loc.account == AccountId::PRODUCTION
         && loc.bucket == "robotics-lab"
@@ -168,5 +177,39 @@ pub fn list(loc: &Location) -> Listing {
         (_, p) if p.contains("//") || p.ends_with("empty/") => vec![],
         _ => PARTS.to_vec(),
     };
-    Listing::Objects(entries)
+    Listing::Objects(entries.into_iter().map(Arc::new).collect())
+}
+
+impl From<rummio_core::Object> for Entry {
+    fn from(row: rummio_core::Object) -> Self {
+        let size = match row.size {
+            None => Cow::Borrowed("—"),
+            Some(bytes) => {
+                let mut n = bytes as f64;
+                let mut units = ["B", "KB", "MB", "GB", "TB", "PB"].into_iter();
+                let mut unit = units.next().unwrap();
+                for next in units {
+                    if n < 1000. {
+                        break;
+                    }
+                    n /= 1000.;
+                    unit = next;
+                }
+                Cow::Owned(if unit == "B" {
+                    format!("{bytes} B")
+                } else {
+                    format!("{n:.1} {unit}")
+                })
+            }
+        };
+        Self {
+            name: row.name.into(),
+            size,
+            length: row.size,
+            modified: row
+                .modified
+                .map(|s| Cow::Owned(s.chars().take(16).collect::<String>().replace('T', " ")))
+                .unwrap_or(Cow::Borrowed("—")),
+        }
+    }
 }

@@ -2,20 +2,9 @@ use crate::regions::{BEIJING, Bucket, Network, OREGON, Region, RegionConfig, SHA
 use crate::sample::{self, Entry, Listing};
 use gpui_kit::{ScrollStrategy, UniformListScrollHandle};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Provider {
-    Tos,
-    S3,
-}
-
-impl Provider {
-    fn scheme(self) -> &'static str {
-        match self {
-            Self::Tos => "tos://",
-            Self::S3 => "s3://",
-        }
-    }
-}
+use crate::regions::{NetworkEndpoint, ProviderRegions};
+pub use rummio_core::Provider;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AccountId(pub usize);
@@ -26,8 +15,9 @@ impl AccountId {
     pub const ARCHIVE: Self = Self(2);
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CloudAccount {
+    pub binding: Option<(String, i64)>,
     pub name: String,
     pub provider: Provider,
     pub regions: Vec<RegionConfig>,
@@ -39,9 +29,10 @@ impl CloudAccount {
     fn new(id: AccountId, name: &str, provider: Provider, regions: &[Region]) -> Self {
         let listed = sample::list_buckets(id, provider);
         Self {
+            binding: None,
             name: name.into(),
             provider,
-            regions: regions.iter().copied().map(RegionConfig::new).collect(),
+            regions: regions.iter().cloned().map(RegionConfig::new).collect(),
             list_denied: listed.is_err(),
             buckets: listed
                 .unwrap_or_default()
@@ -73,7 +64,7 @@ impl CloudAccount {
         self.regions.iter().find(|c| c.region == region)
     }
 
-    fn remember_bucket(&mut self, name: &str, region: Region) -> Result<(), &'static str> {
+    pub fn remember_bucket(&mut self, name: &str, region: Region) -> Result<(), &'static str> {
         if !self.config(region).is_some_and(|c| c.enabled) {
             return Err(crate::strings::REGION_DISABLED);
         }
@@ -159,8 +150,10 @@ pub struct Tab {
     pub listing: Listing,
     pub filter: String,
     pub sort: Option<(Column, bool)>,
-    pub rows: Vec<Entry>,
-    pub selected: Option<Entry>,
+    pub rows: Vec<Arc<Entry>>,
+    pub request: Option<u64>,
+    pub loader: Option<gpui_kit::Task<()>>,
+    pub selected: Option<Arc<Entry>>,
     pub scroll: UniformListScrollHandle,
 }
 
@@ -173,6 +166,8 @@ impl Tab {
             forward: vec![],
             sort: None,
             rows: vec![],
+            request: None,
+            loader: None,
             selected: None,
             filter: String::new(),
             scroll: UniformListScrollHandle::new(),
@@ -187,8 +182,8 @@ impl Tab {
         if let Listing::Objects(entries) = &self.listing {
             self.rows = entries
                 .iter()
-                .copied()
                 .filter(|e| needle.is_empty() || e.name.to_lowercase().contains(&needle))
+                .cloned()
                 .collect();
         } else {
             self.rows.clear();
@@ -197,18 +192,18 @@ impl Tab {
             let account = self.loc.account;
             self.rows.sort_by(|a, b| {
                 let order = match column {
-                    Column::Name => a.name.cmp(b.name),
+                    Column::Name => a.name.cmp(&b.name),
                     Column::Size => a.bytes().cmp(&b.bytes()),
                     Column::Kind => a.kind().cmp(b.kind()),
                     Column::Storage => a.storage(account).cmp(b.storage(account)),
-                    Column::Modified => a.modified.cmp(b.modified),
+                    Column::Modified => a.modified.cmp(&b.modified),
                 };
                 b.folder()
                     .cmp(&a.folder())
                     .then(if descending { order.reverse() } else { order })
             });
         }
-        self.selected = self.selected.filter(|e| self.rows.contains(e));
+        self.selected = self.selected.take().filter(|e| self.rows.contains(e));
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
@@ -223,14 +218,40 @@ impl Tab {
         }
         let index = self
             .selected
-            .and_then(|e| self.rows.iter().position(|r| *r == e))
+            .as_ref()
+            .and_then(|e| self.rows.iter().position(|r| r == e))
             .map(|i| i.saturating_add_signed(delta).min(self.rows.len() - 1))
             .unwrap_or(0);
-        self.selected = Some(self.rows[index]);
+        self.selected = Some(self.rows[index].clone());
         self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
     }
 
+    pub fn append(&mut self, rows: Vec<rummio_core::Object>) {
+        if self.listing == Listing::Pending {
+            self.listing = Listing::Objects(vec![]);
+        }
+        let Listing::Objects(entries) = &mut self.listing else {
+            return;
+        };
+        let start = entries.len();
+        entries.extend(rows.into_iter().map(|row| Arc::new(Entry::from(row))));
+        if self.filter.is_empty() && self.sort.is_none() {
+            self.rows.extend_from_slice(&entries[start..]);
+        } else {
+            self.filter(self.filter.clone());
+        }
+    }
+
+    pub fn fail(&mut self, error: String) {
+        self.selected = None;
+        self.request = None;
+        self.listing = Listing::Failed(error);
+        self.rows.clear();
+    }
+
     pub fn refresh(&mut self) {
+        self.loader = None;
+        self.request = None;
         self.listing = sample::list(&self.loc);
         self.filter(self.filter.clone());
     }
@@ -316,7 +337,7 @@ impl Browser {
                 .rows
                 .iter()
                 .find(|e| e.name == "episodes.parquet")
-                .copied();
+                .cloned();
         }
         Self {
             accounts,
@@ -337,6 +358,16 @@ impl Browser {
 
     pub fn uri(&self, loc: &Location) -> String {
         loc.uri(self.account(loc.account).provider)
+    }
+
+    pub fn draft(&self) -> Self {
+        Self {
+            accounts: self.accounts.clone(),
+            tabs: vec![],
+            active: 0,
+            pair: None,
+            favorites: vec![],
+        }
     }
 
     pub fn save_account(
@@ -524,7 +555,7 @@ mod tests {
     fn region_settings_are_isolated_and_preserve_open_locations() {
         let mut b = Browser::new();
         let id = AccountId::DEV;
-        let selected = b.current().selected;
+        let selected = b.current().selected.clone();
         let favorites = b.favorites.clone();
         assert_eq!(b.region(&b.current().loc), Some(BEIJING));
         assert!(b.add_bucket(id, SHANGHAI, "robotics-lab").is_err());
@@ -565,6 +596,30 @@ mod tests {
     }
 
     #[test]
+    fn changing_location_invalidates_the_pending_request_and_selection() {
+        let mut tab = Tab::new(Location::new(AccountId(7), "example", ""));
+        assert_eq!(tab.listing, Listing::Pending);
+        tab.request = Some(8);
+        tab.append(vec![rummio_core::Object {
+            name: "folder/".into(),
+            size: None,
+            modified: None,
+            etag: None,
+        }]);
+        tab.step(1);
+        tab.navigate(Location::new(AccountId(7), "example", "folder/"));
+        assert!(tab.request.is_none());
+        assert!(tab.selected.is_none() && tab.rows.is_empty());
+        assert_eq!(tab.listing, Listing::Pending);
+        tab.request = Some(9);
+        tab.fail("Cancelled".into());
+        assert_eq!(tab.request, None);
+        assert!(matches!(tab.listing, Listing::Failed(_)));
+        tab.refresh();
+        assert_eq!(tab.listing, Listing::Pending);
+    }
+
+    #[test]
     fn new_accounts_get_their_own_bucket_list() {
         let mut b = Browser::new();
         let id = b
@@ -572,7 +627,7 @@ mod tests {
             .unwrap();
         assert_eq!(b.account(id).name, "QA");
         assert!(b.account(id).config(OREGON).is_some());
-        assert!(!b.account(id).buckets.is_empty());
+        assert!(b.account(id).buckets.is_empty());
         assert!(
             b.save_account(None, Provider::Tos, "QA", &[BEIJING])
                 .is_err()
@@ -640,7 +695,7 @@ mod tests {
         assert_eq!(b.active, 1);
         assert_eq!(b.current().listing, Listing::Denied);
         b.open(b.tabs[0].loc.clone());
-        assert_eq!(b.current().selected.unwrap().size, "100 GB");
+        assert_eq!(b.current().selected.as_ref().unwrap().size, "100 GB");
         assert_eq!(b.tabs[1].listing, Listing::Denied);
     }
 
@@ -650,14 +705,14 @@ mod tests {
         b.split();
         assert_eq!(b.pair, Some([0, 2]));
         b.focus(2);
-        assert_eq!(b.current().selected.unwrap().size, "97 GB");
+        assert_eq!(b.current().selected.as_ref().unwrap().size, "97 GB");
         let archive = b.current().loc.clone();
         b.current_mut()
             .navigate(Location::new(AccountId::ARCHIVE, "research-archive", ""));
         assert!(b.current().selected.is_none());
         b.focus(0);
         assert!(b.current().back.is_empty());
-        assert_eq!(b.current().selected.unwrap().size, "100 GB");
+        assert_eq!(b.current().selected.as_ref().unwrap().size, "100 GB");
         b.focus(2);
         b.current_mut().history(false);
         assert_eq!(b.current().loc, archive);
@@ -691,18 +746,18 @@ mod tests {
     fn sorting_keeps_directories_first_and_selection_on_the_same_key() {
         let mut b = Browser::new();
         let tab = b.current_mut();
-        let selected = tab.selected;
+        let selected = tab.selected.clone();
         tab.sort_by(Column::Size);
-        assert_eq!(tab.rows.last().copied(), selected);
+        assert_eq!(tab.rows.last().cloned(), selected);
         tab.sort_by(Column::Size);
         assert!(tab.rows[0].folder());
-        assert_eq!(tab.rows.iter().find(|e| !e.folder()).copied(), selected);
+        assert_eq!(tab.rows.iter().find(|e| !e.folder()).cloned(), selected);
         assert_eq!(tab.selected, selected);
         tab.filter("JSON".into());
         assert!(tab.selected.is_none());
         assert_eq!(tab.rows.len(), 3);
         tab.step(1);
-        assert_eq!(tab.selected, Some(tab.rows[0]));
+        assert_eq!(tab.selected, Some(tab.rows[0].clone()));
         tab.filter("missing".into());
         tab.step(-1);
         assert!(tab.selected.is_none());
