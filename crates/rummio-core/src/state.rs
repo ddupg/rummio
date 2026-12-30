@@ -59,6 +59,10 @@ impl State {
              CREATE TABLE IF NOT EXISTS accounts(
                 id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, revision INTEGER NOT NULL,
                 config TEXT NOT NULL, credential_ref TEXT UNIQUE NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS favorites(
+                account TEXT NOT NULL, bucket TEXT NOT NULL, prefix TEXT NOT NULL,
+                PRIMARY KEY(account,bucket,prefix)
              );",
         )?;
         Ok(state)
@@ -104,6 +108,74 @@ impl State {
         Ok((account, key))
     }
 
+    pub(super) fn favorites(&self) -> Result<Vec<super::Favorite>, Error> {
+        let db = self.db()?;
+        let mut query = db.prepare("SELECT account,bucket,prefix FROM favorites ORDER BY rowid")?;
+        Ok(query
+            .query_map([], |r| {
+                Ok(super::Favorite {
+                    account: r.get(0)?,
+                    bucket: r.get(1)?,
+                    prefix: r.get(2)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?)
+    }
+
+    pub(super) fn set_favorite(&self, location: super::Favorite, add: bool) -> Result<(), Error> {
+        let sql = if add {
+            "INSERT OR IGNORE INTO favorites(account,bucket,prefix) VALUES (?1,?2,?3)"
+        } else {
+            "DELETE FROM favorites WHERE account=?1 AND bucket=?2 AND prefix=?3"
+        };
+        self.db()?.execute(
+            sql,
+            params![location.account, location.bucket, location.prefix],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn discovered(
+        &self,
+        mut account: Account,
+        listed: Vec<rummio_storage::RemoteBucket>,
+    ) -> Result<Account, Error> {
+        let enabled = account
+            .regions
+            .iter()
+            .filter(|r| r.enabled && r.discover)
+            .map(|r| r.code.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        account
+            .buckets
+            .retain(|b| b.manual || !enabled.contains(b.region.as_str()));
+        let mut known = account
+            .buckets
+            .iter()
+            .map(|b| b.name.clone())
+            .collect::<std::collections::HashSet<_>>();
+        for b in listed {
+            if enabled.contains(b.region.as_str()) && known.insert(b.name.clone()) {
+                account.buckets.push(super::Bucket {
+                    name: b.name,
+                    region: b.region,
+                    manual: false,
+                });
+            }
+        }
+        account.validate()?;
+        let json = serde_json::to_string(&account).map_err(|_| Error::InvalidAccount)?;
+        // Discovery only updates the cache for the account revision that started the request.
+        if self.db()?.execute(
+            "UPDATE accounts SET config=?3 WHERE id=?1 AND revision=?2",
+            params![account.id, account.revision, json],
+        )? != 1
+        {
+            return Err(Error::Stale);
+        }
+        Ok(account)
+    }
+
     pub(super) fn credentials(&self, key: &str) -> Result<Credentials, Error> {
         let data = self.vault.read(key)?;
         serde_json::from_slice(&data).map_err(|_| Error::Credentials)
@@ -132,6 +204,9 @@ impl State {
             .is_some_and(|key| !key.starts_with(&format!("{}/", account.id)))
         {
             return Err(Error::Stale);
+        }
+        if credentials.is_some() {
+            account.buckets.retain(|b| b.manual);
         }
         account.revision += 1;
         let config = serde_json::to_string(&account).map_err(|_| Error::InvalidAccount)?;
@@ -215,6 +290,55 @@ mod tests {
         });
         account
     }
+    #[test]
+    fn discovery_is_scoped_and_favorites_survive_restart_and_renames() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(FakeVault::default());
+        let path = dir.path().join("db");
+        let state = State::open(path.clone(), vault.clone()).unwrap();
+        let a = state.save(account("one"), Some(example())).unwrap();
+        let b = state.save(account("two"), Some(example())).unwrap();
+        let mut refreshed = state
+            .discovered(
+                a.clone(),
+                [
+                    ("example", "cn-beijing"),
+                    ("other", "cn-beijing"),
+                    ("hidden", "us-west-2"),
+                ]
+                .into_iter()
+                .map(|(name, region)| rummio_storage::RemoteBucket {
+                    name: name.into(),
+                    region: region.into(),
+                })
+                .collect(),
+            )
+            .unwrap();
+        assert_eq!(refreshed.buckets.len(), 2);
+        assert!(refreshed.buckets[0].manual);
+        let fav = super::super::Favorite {
+            account: a.id.clone(),
+            bucket: "example".into(),
+            prefix: " 中文/+% /".into(),
+        };
+        let fav2 = super::super::Favorite {
+            account: b.id,
+            ..fav.clone()
+        };
+        state.set_favorite(fav.clone(), true).unwrap();
+        state.set_favorite(fav2.clone(), true).unwrap();
+        refreshed.name = "renamed".into();
+        state.save(refreshed, None).unwrap();
+        assert!(matches!(state.discovered(a, vec![]), Err(Error::Stale)));
+        let reopened = State::open(path, vault).unwrap();
+        assert_eq!(
+            reopened.favorites().unwrap(),
+            vec![fav.clone(), fav2.clone()]
+        );
+        reopened.set_favorite(fav, false).unwrap();
+        assert_eq!(state.favorites().unwrap(), vec![fav2]);
+    }
+
     fn example() -> Credentials {
         Credentials::new("test".into(), "fixture-only".into(), String::new()).unwrap()
     }

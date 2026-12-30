@@ -90,11 +90,17 @@ impl Workspace {
                 .mt(px(6.))
                 .child(label(crate::strings::ENABLED_REGIONS).font_weight(FontWeight::SEMIBOLD))
                 .child(
-                    label(crate::strings::REGIONS_HINT)
-                        .text_size(px(12.))
-                        .text_color(p.quiet),
+                    label(format!(
+                        "{} · {} / {}",
+                        crate::strings::REGIONS_HINT,
+                        editor.regions.len(),
+                        provider.regions().len()
+                    ))
+                    .text_size(px(12.))
+                    .text_color(p.quiet),
                 ),
         );
+        let mut choices = col().gap(px(8.));
         for pair in provider.regions().chunks(2) {
             let mut line = row().gap(px(9.));
             for &region in pair {
@@ -127,8 +133,15 @@ impl Workspace {
                         })),
                 );
             }
-            body = body.child(line);
+            choices = choices.child(line.flex_none());
         }
+        body = body.child(
+            div()
+                .id(("region-list", provider as usize))
+                .max_h(px(176.))
+                .overflow_y_scroll()
+                .child(choices),
+        );
         let note = if editor.secrets.is_some() && existing.is_some() {
             crate::strings::KEEP_CREDENTIALS
         } else if existing.is_some() {
@@ -216,7 +229,7 @@ impl Workspace {
                                 if let Some(editor) = &mut this.editor {
                                     editor.network = network;
                                     editor.error = None;
-                                    if network.endpoint(provider, region).is_none() {
+                                    if network.default_host(provider, region.code).is_none() {
                                         editor
                                             .field
                                             .update(cx, |input, cx| input.focus(window, cx));
@@ -233,7 +246,7 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .mt(px(5.)),
             );
-        if let Some(endpoint) = editor.network.endpoint(provider, region) {
+        if let Some(endpoint) = editor.network.default_host(provider, region.code) {
             body = body.child(
                 row()
                     .h(px(34.))
@@ -257,13 +270,6 @@ impl Workspace {
             );
         } else {
             body = body.child(Input::new(&editor.field));
-        }
-        if account.binding.is_some() {
-            return body.child(
-                label(crate::strings::MANUAL_HINT)
-                    .text_color(p.quiet)
-                    .text_size(px(12.)),
-            );
         }
         let hint = if account.list_denied {
             crate::strings::MANUAL_ONLY

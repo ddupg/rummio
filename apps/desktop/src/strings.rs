@@ -121,3 +121,13 @@ pub const CANCELLED: &str = "Listing cancelled";
 pub const SAMPLE_ACCOUNTS: &str = "Sample accounts";
 
 pub const START_PREFIX: &str = "Starting prefix (optional)";
+pub const REFRESH_BUCKETS: &str = "Refresh buckets";
+pub const FETCH_PROPERTIES: &str = "Load properties";
+pub const FETCHING: &str = "Loading…";
+pub const CONTENT_TYPE: &str = "Content type";
+pub const VERSION: &str = "Version";
+pub const ETAG: &str = "ETag";
+pub const MISSING_FAVORITE: &str =
+    "A favorite needs its original account. Add the account and save the location again.";
+pub const AMBIGUOUS_PATH: &str = "This path cannot be opened without changing the key.";
+pub const DISCOVERY_FAILED: &str = "Could not list buckets";

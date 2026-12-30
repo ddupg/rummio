@@ -1,4 +1,6 @@
 //! Read-only object storage. Credentials are always supplied by the caller.
+mod discovery;
+pub use discovery::{RemoteBucket, discover};
 use futures_util::TryStreamExt;
 use opendal::{ErrorKind, Lister, Operator, services};
 use serde::{Deserialize, Serialize};
@@ -76,6 +78,8 @@ pub enum Error {
     NotFound,
     #[error("Storage request failed. Check the endpoint and network.")]
     Transport,
+    #[error("The bucket list is invalid or exceeds the discovery limit. Add a bucket manually.")]
+    Discovery,
     #[error("The storage request timed out.")]
     Timeout,
 }
@@ -88,6 +92,16 @@ impl From<opendal::Error> for Error {
             _ => Self::Transport,
         }
     }
+}
+
+fn http_client() -> Result<reqwest::Client, Error> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .https_only(true)
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|_| Error::Transport)
 }
 
 pub fn https_endpoint(value: &str) -> Result<String, Error> {
@@ -165,7 +179,28 @@ impl Store {
                 Operator::new(builder)?
             }
         };
-        Ok(Self(operator))
+        let transport = opendal_http_transport_reqwest::ReqwestTransport::new(http_client()?);
+        Ok(Self(
+            operator.with_context(
+                opendal::OperationContext::new()
+                    .with_http_transport(opendal::HttpTransporter::new(transport)),
+            ),
+        ))
+    }
+
+    pub async fn stat(&self, key: &str) -> Result<Properties, Error> {
+        check_key(key)?;
+        if key.is_empty() || key.ends_with('/') {
+            return Err(Error::LossyKey);
+        }
+        let meta = self.0.stat(key).await?;
+        Ok(Properties {
+            size: meta.content_length(),
+            etag: meta.etag().map(str::to_owned),
+            version: meta.version().map(str::to_owned),
+            content_type: meta.content_type().map(str::to_owned),
+            modified: meta.last_modified().map(|m| m.to_string()),
+        })
     }
 
     pub async fn list(&self, prefix: &str) -> Result<Pages, Error> {
@@ -185,6 +220,15 @@ impl Store {
             finished: false,
         })
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Properties {
+    pub size: u64,
+    pub etag: Option<String>,
+    pub version: Option<String>,
+    pub content_type: Option<String>,
+    pub modified: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,6 +343,20 @@ mod providers {
     }
     impl HttpTransport for Fixture {
         async fn fetch(&self, request: Request<Buffer>) -> opendal::Result<Response<HttpBody>> {
+            if request.method() == http::Method::HEAD {
+                assert!(request.headers().contains_key("authorization"));
+                self.requests
+                    .lock()
+                    .unwrap()
+                    .push(request.uri().path().to_string());
+                return Ok(Response::builder()
+                    .status(200)
+                    .header("content-length", "17")
+                    .header("etag", "fixture")
+                    .header("content-type", "text/plain")
+                    .body(HttpBody::new(futures_util::stream::empty(), None))
+                    .unwrap());
+            }
             assert_eq!(request.method(), http::Method::GET);
             assert!(request.headers().contains_key("authorization"));
             self.requests
@@ -370,6 +428,50 @@ mod providers {
             let requests = requests.lock().unwrap();
             assert_eq!(requests.len(), 2);
             assert!(requests[1].contains("continuation-token=second"));
+        }
+    }
+
+    #[tokio::test]
+    async fn head_preserves_literal_key_bytes_and_blocks_lossy_paths() {
+        for provider in [Provider::Tos, Provider::S3] {
+            let (store, requests) = scripted(provider, vec![]);
+            for path in ["a//file", "a/./file", "/file"] {
+                assert_eq!(store.stat(path).await, Err(Error::LossyKey));
+            }
+            let metadata = store.stat("data/ 子 #+%2F ").await.unwrap();
+            assert_eq!(metadata.size, 17);
+            assert_eq!(metadata.content_type.as_deref(), Some("text/plain"));
+            let calls = requests.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert!(
+                calls[0].ends_with("/data/%20%E5%AD%90%20%23%2B%252F%20"),
+                "{}",
+                calls[0]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn both_providers_support_empty_lists_and_reject_expired_sessions() {
+        for (provider, empty, expired) in [
+            (
+                Provider::Tos,
+                r#"{"Name":"test-bucket","Prefix":"data/","KeyCount":0,"MaxKeys":256,"IsTruncated":false,"CommonPrefixes":[],"Contents":[]}"#,
+                r#"{"Code":"ExpiredToken"}"#,
+            ),
+            (
+                Provider::S3,
+                "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>",
+                "<Error><Code>ExpiredToken</Code></Error>",
+            ),
+        ] {
+            let (store, requests) = scripted(provider, vec![(403, expired), (200, empty)]);
+            let mut pages = store.list("data/").await.unwrap();
+            assert_eq!(pages.next(1).await, Err(Error::Denied));
+            let mut retry = store.list("data/").await.unwrap();
+            assert!(retry.next(1).await.unwrap().is_empty());
+            assert!(retry.finished());
+            assert_eq!(requests.lock().unwrap().len(), 2);
         }
     }
 
