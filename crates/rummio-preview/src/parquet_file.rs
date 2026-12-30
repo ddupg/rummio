@@ -1,55 +1,15 @@
-use crate::{Error, Field, Preview, ROWS, Request, selection};
-use arrow_array::{Array, RecordBatch};
-use arrow_schema::DataType;
+use crate::{Error, Preview, ROWS, Request, selection};
+use {arrow_array as arrays, arrow_cast as cast, arrow_schema as types};
+mod batch {
+    include!("batch.rs");
+}
 use futures_util::TryStreamExt;
 use parquet::arrow::{ParquetRecordBatchStreamBuilder, ProjectionMask};
 use rummio_storage::Store;
 
-fn cell(array: &dyn Array, row: usize) -> Result<String, Error> {
-    if array.is_null(row) {
-        return Ok("NULL".into());
-    }
-    match array.data_type() {
-        DataType::Binary
-        | DataType::LargeBinary
-        | DataType::BinaryView
-        | DataType::FixedSizeBinary(_) => Ok("[binary]".into()),
-        t if t.is_nested() => Ok("[nested]".into()),
-        _ => arrow_cast::display::array_value_to_string(array, row)
-            .map(|text| text.chars().take(256).collect())
-            .map_err(|_| Error::Format),
-    }
-}
-
-fn rows(batch: &RecordBatch, out: &mut Vec<Vec<String>>) -> Result<(), Error> {
-    if batch.get_array_memory_size() > 64 * 1024 * 1024 {
-        return Err(Error::Budget);
-    }
-    for row in 0..batch.num_rows() {
-        out.push(
-            batch
-                .columns()
-                .iter()
-                .map(|c| cell(c.as_ref(), row))
-                .collect::<Result<_, _>>()?,
-        );
-    }
-    Ok(())
-}
-
 pub async fn parquet(store: &Store, key: &str, request: Request) -> Result<Preview, Error> {
     let props = store.stat(key).await?;
-    let version = props
-        .version
-        .clone()
-        .filter(|v| v != "null" && !v.is_empty())
-        .or_else(|| props.etag.clone())
-        .ok_or(Error::Changed)?;
-    if request.version.as_ref().is_some_and(|v| *v != version)
-        || request.offset > 0 && request.version.is_none()
-    {
-        return Err(Error::Changed);
-    }
+    let version = crate::file_version(&props, &request)?;
     let reader = store.reader(key, &props).await?;
     let input =
         parquet_opendal::AsyncReader::new(reader, props.size).with_prefetch_footer_size(16 * 1024);
@@ -70,18 +30,7 @@ async fn decode(
     if offset > total {
         return Err(Error::Projection);
     }
-    if builder.schema().fields().len() > 4096 {
-        return Err(Error::Budget);
-    }
-    let fields = builder
-        .schema()
-        .fields()
-        .iter()
-        .map(|f| Field {
-            name: f.name().clone(),
-            kind: f.data_type().to_string(),
-        })
-        .collect::<Vec<_>>();
+    let fields = batch::fields(builder.schema())?;
     let selected = selection(&request, fields.len())?;
     let projection = ProjectionMask::roots(builder.parquet_schema(), selected.iter().copied());
     let mut groups = vec![];
@@ -124,7 +73,7 @@ async fn decode(
             .build()
             .map_err(|_| Error::Format)?;
         while let Some(batch) = stream.try_next().await.map_err(|_| Error::Format)? {
-            rows(&batch, &mut out)?;
+            batch::rows(&batch, &mut out)?;
         }
         if out.len() != ROWS.min(total - offset) {
             return Err(Error::Format);
@@ -143,7 +92,7 @@ async fn decode(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arrow_array::{BinaryArray, Int32Array};
+    use arrow_array::{Array, BinaryArray, Int32Array, RecordBatch};
     use parquet::arrow::ArrowWriter;
     use std::sync::Arc;
     #[tokio::test]

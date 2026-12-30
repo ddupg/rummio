@@ -393,7 +393,7 @@ pub(super) enum Discovery {
     Failed(String),
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Target {
     pub source: Source,
     pub key: String,
@@ -485,8 +485,13 @@ impl Workspace {
     }
 
     pub(super) fn inspection_target(&self) -> Option<Target> {
+        self.selected_target()
+            .filter(|target| !target.key.ends_with('/'))
+    }
+
+    pub(super) fn selected_target(&self) -> Option<Target> {
         let tab = self.browser.current();
-        let selected = tab.selected.as_ref().filter(|e| !e.folder())?;
+        let selected = tab.selected.as_ref()?;
         let (account, revision) = self.browser.account(tab.loc.account).binding.clone()?;
         Some(Target {
             source: Source {

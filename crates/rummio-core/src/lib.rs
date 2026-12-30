@@ -390,10 +390,20 @@ impl Client {
         let store = self
             .store(source, meter.clone().capped(preview::MAX_BYTES))
             .await?;
-        let result = timeout(
-            Duration::from_secs(45),
-            preview::parquet(&store, key, request),
-        )
+        let result = timeout(Duration::from_secs(45), async {
+            #[cfg(feature = "lance")]
+            if key.ends_with(".lance/") {
+                return preview::dataset(&store, key, request).await;
+            }
+            #[cfg(feature = "lance")]
+            if key.to_ascii_lowercase().ends_with(".lance") {
+                return preview::physical(&store, key, request).await;
+            }
+            if key.to_ascii_lowercase().ends_with(".parquet") {
+                return preview::parquet(&store, key, request).await;
+            }
+            Err(preview::Error::Format)
+        })
         .await
         .map_err(|_| rummio_storage::Error::Timeout)?;
         meter.first_batch();

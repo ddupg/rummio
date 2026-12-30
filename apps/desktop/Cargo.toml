@@ -16,5 +16,6 @@ serde_json.workspace = true
 tokio.workspace = true
 
 [features]
+lance = ["parquet", "rummio-core/lance"]
 measure = []
 parquet = ["rummio-core/parquet"]
