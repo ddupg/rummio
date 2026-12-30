@@ -20,6 +20,6 @@ jobs:
         with:
           persist-credentials: false
       - run: rustc --version
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --features rummio-desktop/parquet --locked -- -D warnings
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked

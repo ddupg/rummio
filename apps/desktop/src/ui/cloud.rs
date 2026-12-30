@@ -395,8 +395,8 @@ pub(super) enum Discovery {
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Target {
-    source: Source,
-    key: String,
+    pub source: Source,
+    pub key: String,
 }
 pub(super) struct Inspection {
     pub target: Target,

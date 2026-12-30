@@ -23,6 +23,7 @@ pub struct Usage {
 pub struct Meter {
     started: Instant,
     byte_limit: u64,
+    ranges: Arc<Mutex<Vec<String>>>,
     usage: Arc<Mutex<Usage>>,
 }
 
@@ -31,6 +32,7 @@ impl Default for Meter {
         Self {
             started: Instant::now(),
             byte_limit: u64::MAX,
+            ranges: Default::default(),
             usage: Default::default(),
         }
     }
@@ -42,8 +44,15 @@ impl Meter {
             ..Self::default()
         }
     }
+    pub fn capped(mut self, limit: u64) -> Self {
+        self.byte_limit = self.byte_limit.min(limit);
+        self
+    }
     pub fn reset_page(&self) {
         *self.usage.lock().unwrap() = Usage::default();
+    }
+    pub fn ranges(&self) -> Vec<String> {
+        self.ranges.lock().unwrap().clone()
     }
     pub fn usage(&self) -> Usage {
         *self.usage.lock().unwrap()
@@ -86,6 +95,12 @@ impl HttpTransport for Transport {
             Method::GET => u.gets += 1,
             _ => {}
         });
+        if let Some(range) = req.headers().get("range").and_then(|h| h.to_str().ok()) {
+            let mut ranges = self.meter.ranges.lock().unwrap();
+            if ranges.len() < 32 {
+                ranges.push(range.to_owned());
+            }
+        }
         let response = self.inner.fetch(req).await?;
         self.meter
             .update(|u| u.last_status = Some(response.status().as_u16()));

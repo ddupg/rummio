@@ -82,6 +82,8 @@ pub enum Error {
     Transport,
     #[error("The bucket list is invalid or exceeds the discovery limit. Add a bucket manually.")]
     Discovery,
+    #[error("The object changed or has no stable version. Refresh and try again.")]
+    Changed,
     #[error("The storage request timed out.")]
     Timeout,
 }
@@ -90,6 +92,7 @@ impl From<opendal::Error> for Error {
     fn from(err: opendal::Error) -> Self {
         match err.kind() {
             ErrorKind::PermissionDenied => Self::Denied,
+            ErrorKind::ConditionNotMatch => Self::Changed,
             ErrorKind::NotFound => Self::NotFound,
             _ => Self::Transport,
         }
@@ -201,6 +204,36 @@ impl Store {
             ),
             Meter::default(),
         ))
+    }
+
+    pub async fn reader(
+        &self,
+        key: &str,
+        properties: &Properties,
+    ) -> Result<opendal::Reader, Error> {
+        check_key(key)?;
+        if key.is_empty() || key.ends_with('/') {
+            return Err(Error::LossyKey);
+        }
+        let reader = self
+            .0
+            .reader_with(key)
+            .concurrent(2)
+            .chunk(1024 * 1024)
+            .gap(4096);
+        let reader = if let Some(tag) = properties.etag.as_deref().filter(|v| !v.is_empty()) {
+            reader.if_match(tag)
+        } else if let Some(version) = properties
+            .version
+            .as_deref()
+            .filter(|v| !v.is_empty() && *v != "null")
+        {
+            reader.version(version)
+        } else {
+            return Err(Error::Changed);
+        };
+        self.1.update(|u| u.logical_reads += 1);
+        Ok(reader.await?)
     }
 
     pub async fn stat(&self, key: &str) -> Result<Properties, Error> {

@@ -15,6 +15,10 @@ cargo test --workspace --locked
 
 Add an account and enable the regions you use. If bucket discovery is unavailable, use **+** next to a region to enter a bucket and optional prefix. Favorites stay with their original account. Only use endpoints you trust. Access keys and session tokens are stored in macOS Keychain. Account settings are stored under `~/Library/Application Support/Rummio`.
 
+## Parquet preview
+
+Run `cargo run --locked --features parquet`. Select a Parquet object, open **Preview** and choose up to three columns. Each page shows up to 100 rows. The browser build omits Arrow and Parquet by default.
+
 ## Offline measurements
 
 ```sh

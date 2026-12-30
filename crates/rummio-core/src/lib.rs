@@ -21,6 +21,9 @@ use tokio::{
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[cfg(feature = "parquet")]
+    #[error(transparent)]
+    Preview(#[from] rummio_preview::Error),
     #[error("Access denied. Check the grant in Rummio.")]
     Forbidden,
     #[error("The request exceeds the current access budget.")]
@@ -368,5 +371,35 @@ impl Listing {
 impl Drop for Listing {
     fn drop(&mut self) {
         self.worker.abort();
+    }
+}
+
+#[cfg(feature = "parquet")]
+pub use rummio_preview as preview;
+
+#[cfg(feature = "parquet")]
+impl Client {
+    pub async fn preview(
+        &self,
+        source: Source,
+        key: &str,
+        request: preview::Request,
+        meter: Meter,
+    ) -> Result<preview::Preview, Error> {
+        let _permit = self.permits.acquire().await.map_err(|_| Error::Stopped)?;
+        let store = self
+            .store(source, meter.clone().capped(preview::MAX_BYTES))
+            .await?;
+        let result = timeout(
+            Duration::from_secs(45),
+            preview::parquet(&store, key, request),
+        )
+        .await
+        .map_err(|_| rummio_storage::Error::Timeout)?;
+        meter.first_batch();
+        if meter.usage().bytes > preview::MAX_BYTES {
+            return Err(Error::Budget);
+        }
+        Ok(result?)
     }
 }

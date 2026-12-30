@@ -544,4 +544,82 @@ mod tests {
             Err(Error::Forbidden)
         ));
     }
+    #[cfg(feature = "parquet")]
+    #[tokio::test]
+    #[ignore = "requires a TOS fixture with id, score, category and payload columns"]
+    async fn live_parquet() {
+        use crate::{Client, Meter, preview};
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::open(dir.path().join("db"), Arc::new(FakeVault::default())).unwrap();
+        let var = |key| std::env::var(key).expect("test settings");
+        let creds =
+            Credentials::new(var("RUMMIO_TEST_AK"), var("RUMMIO_TEST_SK"), String::new()).unwrap();
+        let mut a = account("integration");
+        a.regions[0].code = var("RUMMIO_TEST_REGION");
+        a.buckets[0].region = a.regions[0].code.clone();
+        a.buckets[0].name = var("RUMMIO_TEST_BUCKET");
+        let a = state.save(a, Some(creds)).unwrap();
+        let client = Client::new(state);
+        let key = var("RUMMIO_TEST_PREFIX");
+        let mut version = None;
+        for offset in [0, 0, 100, 8150] {
+            let meter = Meter::limited(preview::MAX_BYTES);
+            let p = client
+                .preview(
+                    source_for(&a),
+                    &key,
+                    preview::Request {
+                        offset,
+                        version: version.clone(),
+                        columns: vec![0, 1, 2],
+                    },
+                    meter.clone(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(p.rows.len(), 100);
+            assert_eq!(p.rows[0][0], offset.to_string());
+            assert_eq!(p.rows[99][0], (offset + 99).to_string());
+            assert_eq!(p.rows[0].len(), 3);
+            assert!(meter.usage().bytes < 1_000_000);
+            assert_eq!(meter.usage().heads, 1);
+            assert_eq!(meter.ranges().len() as u64, meter.usage().gets);
+            println!("offset={offset} {:?} {:?}", meter.usage(), meter.ranges());
+            version = Some(p.version);
+        }
+        let meter = Meter::limited(preview::MAX_BYTES);
+        let p = client
+            .preview(
+                source_for(&a),
+                &key,
+                preview::Request {
+                    columns: vec![3],
+                    offset: 0,
+                    version,
+                },
+                meter.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(p.rows[0][0], "[binary]");
+        println!("wide {:?} {:?}", meter.usage(), meter.ranges());
+        let meter = Meter::limited(preview::MAX_BYTES);
+        let result = client
+            .preview(
+                source_for(&a),
+                &key,
+                preview::Request {
+                    columns: vec![0],
+                    offset: 100,
+                    version: Some("changed".into()),
+                },
+                meter.clone(),
+            )
+            .await;
+        assert!(matches!(
+            result,
+            Err(Error::Preview(preview::Error::Changed))
+        ));
+        assert_eq!(meter.usage().gets, 0);
+    }
 }

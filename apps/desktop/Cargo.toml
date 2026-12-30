@@ -17,3 +17,4 @@ tokio.workspace = true
 
 [features]
 measure = []
+parquet = ["rummio-core/parquet"]
