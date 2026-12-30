@@ -89,13 +89,15 @@ impl Workspace {
                 let client = Client::new(state);
                 let accounts = client.accounts().await?;
                 let favorites = client.favorites().await?;
-                Ok::<_, rummio_core::Error>((client, accounts, favorites))
+                let catalog = client.catalog().await?;
+                Ok::<_, rummio_core::Error>((client, accounts, favorites, catalog))
             }
             .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((client, accounts, favorites)) => {
+                    Ok((client, accounts, favorites, catalog)) => {
                         this.cloud = Some(client);
+                        this.catalog = catalog;
                         for account in accounts {
                             match CloudAccount::from_record(account) {
                                 Ok(a) => this.browser.accounts.push(a),

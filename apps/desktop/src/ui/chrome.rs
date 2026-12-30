@@ -42,6 +42,7 @@ impl Workspace {
                     .on_click(Self::click(Command::Open(fav.clone()), cx)),
             );
         }
+        tree = tree.child(self.tables_tree(cx));
         let accounts = self.browser.accounts.iter().enumerate();
         let mut previous = None;
         for (index, account) in accounts
@@ -238,18 +239,9 @@ impl Workspace {
             }
             tree = tree.child(group);
         }
-        tree = tree.child(heading(crate::strings::LOCAL_CATALOG)).child(
-            row()
-                .h(px(31.))
-                .pl(px(10.))
-                .gap(px(9.))
-                .id("tables")
-                .tooltip(|w, cx| Tooltip::new(crate::strings::CATALOG_UNAVAILABLE).build(w, cx))
-                .child(icon("table-2", 16., p.blue))
-                .child(crate::strings::TABLES),
-        );
         tree = tree.child(
             item()
+                .mt(px(10.))
                 .id("agent-access")
                 .child(icon("key-round", 16., p.blue))
                 .child(crate::strings::AGENT_ACCESS)

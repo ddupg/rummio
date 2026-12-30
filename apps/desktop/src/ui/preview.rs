@@ -21,13 +21,23 @@ impl Drop for Panel {
 
 impl Workspace {
     pub(super) fn show_preview(&mut self, request: Request, cx: &mut Context<Self>) {
-        let (Some(client), Some(target)) = (
-            self.cloud.clone(),
-            self.preview
-                .as_ref()
-                .map(|panel| panel.target.clone())
-                .or_else(|| self.selected_target()),
-        ) else {
+        let Some(target) = self
+            .preview
+            .as_ref()
+            .map(|p| p.target.clone())
+            .or_else(|| self.selected_target())
+        else {
+            return;
+        };
+        self.preview_at(target, request, cx);
+    }
+    pub(super) fn preview_at(
+        &mut self,
+        target: cloud::Target,
+        request: Request,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.cloud.clone() else {
             return;
         };
         self.next_request += 1;

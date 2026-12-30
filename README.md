@@ -23,6 +23,10 @@ Install `protoc` and use `--features lance` to also preview Lance. Select a `.la
 
 Use `--features iceberg` for an explicit `metadata.json` in a table root or its `metadata/` directory. The preview uses that file's snapshot and reads only files under the table root. Pages scan forward from the start, up to offset 10,000. Select both lake formats with `--features lance,iceberg`.
 
+## Tables
+
+Choose **Add to Catalog…** on a Lance folder or Iceberg metadata file. Use **+** beside **Tables** to create groups. Enter `team/training` to put a group or table named `training` under `team`. Edit an entry's path to rename or move it. Removing an entry only changes the local catalog. Lance follows the latest version on reopen. Iceberg keeps the selected metadata path.
+
 ## Offline measurements
 
 ```sh
@@ -37,5 +41,7 @@ Each browser tab holds up to 8,192 rows. Sorting and filtering apply to the curr
 ## Agent access
 
 Build both binaries with `cargo build --workspace --locked`. Open a cloud folder, choose **Agent access**, then **Grant & copy config**. Keep this configuration private. Each launcher can list and inspect one folder tree over stdio. Account edits invalidate its grants. Use **Revoke** to stop access.
+
+For previews, build both binaries with `cargo build --locked --workspace --features lance,iceberg` and select **Allow file previews and registered tables** when granting access. This includes future tables under the same folder. The entire table root must be in scope. Pass group names as an array and reuse the returned version when paging.
 
 A grant allows two concurrent calls, 100 entries per page and one active cursor per session. Storage calls share a daily limit of 1,000 calls and 256 MiB per grant, with up to 4 MiB reserved per call. All agent processes share eight storage slots. Desktop browsing has its own limit.

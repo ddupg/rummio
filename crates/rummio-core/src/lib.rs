@@ -1,5 +1,6 @@
 //! Shared account state, credential references and read-only browsing.
 pub mod agent;
+pub mod catalog;
 mod state;
 pub use rummio_storage::{
     Credentials, Meter, Object, Properties, Provider, Usage, check_key, https_endpoint,
@@ -21,6 +22,16 @@ use tokio::{
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("Enter a valid group or table name.")]
+    CatalogName,
+    #[error("Create the parent group first.")]
+    CatalogParent,
+    #[error("A group or table already has that name.")]
+    CatalogConflict,
+    #[error("A group cannot be moved into itself or a descendant.")]
+    CatalogCycle,
+    #[error("The entry is missing or the group is not empty.")]
+    CatalogOccupied,
     #[cfg(feature = "parquet")]
     #[error(transparent)]
     Preview(#[from] rummio_preview::Error),
