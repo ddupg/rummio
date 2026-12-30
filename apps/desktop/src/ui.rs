@@ -1,3 +1,4 @@
+mod agents;
 mod chrome;
 mod cloud;
 #[cfg(feature = "measure")]
@@ -28,6 +29,7 @@ use style::*;
 enum Edit {
     Path,
     Filter,
+    Agents,
     Account(Option<AccountId>, Provider),
     Bucket(AccountId, Region),
     Network(AccountId, Region),
@@ -64,6 +66,7 @@ pub struct Workspace {
     details: bool,
     cloud: Option<rummio_core::Client>,
     saving: bool,
+    grants: Vec<rummio_core::agent::Grant>,
     notice: Option<String>,
     next_request: u64,
     discovery: HashMap<AccountId, cloud::Discovery>,
@@ -77,6 +80,7 @@ enum Command {
     Close(usize),
     New,
     AddAccount,
+    Agents,
     ManageAccount(AccountId),
     Discover(AccountId),
     Properties,
@@ -130,6 +134,7 @@ impl Workspace {
             details: false,
             cloud: None,
             saving: false,
+            grants: vec![],
             notice: None,
             next_request: 0,
             discovery: Default::default(),
@@ -144,6 +149,7 @@ impl Workspace {
         let mut network = Network::Public;
         let mut discover = true;
         let (value, hint) = match mode {
+            Edit::Agents => (String::new(), crate::strings::AGENT_NAME),
             Edit::Filter => (tab.filter.clone(), crate::strings::FILTER_THIS_FOLDER),
             Edit::Path => (self.browser.uri(&tab.loc), crate::strings::PATH_HINT),
             Edit::Account(existing, provider) => {
@@ -241,6 +247,7 @@ impl Workspace {
         };
         let result = match editor.mode {
             Edit::Filter => Ok(()),
+            Edit::Agents => self.create_grant(window, cx),
             Edit::Path => self
                 .browser
                 .go(&editor.field.read(cx).value())
@@ -295,6 +302,10 @@ impl Workspace {
                 }
             }
             New => browser.add(browser.current().loc.clone()),
+            Agents => {
+                self.edit(Edit::Agents, window, cx);
+                self.load_grants(cx);
+            }
             AddAccount => self.edit(Edit::Account(None, Provider::Tos), window, cx),
             Discover(id) => self.discover(id, cx),
             Properties => self.inspect(cx),

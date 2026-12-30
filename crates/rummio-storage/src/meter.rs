@@ -22,6 +22,7 @@ pub struct Usage {
 #[derive(Clone)]
 pub struct Meter {
     started: Instant,
+    byte_limit: u64,
     usage: Arc<Mutex<Usage>>,
 }
 
@@ -29,11 +30,21 @@ impl Default for Meter {
     fn default() -> Self {
         Self {
             started: Instant::now(),
+            byte_limit: u64::MAX,
             usage: Default::default(),
         }
     }
 }
 impl Meter {
+    pub fn limited(byte_limit: u64) -> Self {
+        Self {
+            byte_limit,
+            ..Self::default()
+        }
+    }
+    pub fn reset_page(&self) {
+        *self.usage.lock().unwrap() = Usage::default();
+    }
     pub fn usage(&self) -> Usage {
         *self.usage.lock().unwrap()
     }
@@ -81,9 +92,18 @@ impl HttpTransport for Transport {
         let meter = self.meter.clone();
         Ok(response.map(move |body| {
             body.map_inner(move |stream| {
-                Box::new(
-                    stream.inspect_ok(move |buf| meter.update(|u| u.bytes += buf.len() as u64)),
-                )
+                Box::new(stream.and_then(move |buf| {
+                    let mut usage = meter.usage.lock().unwrap();
+                    usage.bytes = usage.bytes.saturating_add(buf.len() as u64);
+                    std::future::ready(if usage.bytes > meter.byte_limit {
+                        Err(opendal::Error::new(
+                            opendal::ErrorKind::RateLimited,
+                            "Response exceeds the read budget.",
+                        ))
+                    } else {
+                        Ok(buf)
+                    })
+                }))
             })
         }))
     }

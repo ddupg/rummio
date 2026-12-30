@@ -307,6 +307,11 @@ impl Workspace {
     pub(super) fn dialog(&self, editor: &Editor, cx: &Context<Self>) -> Div {
         let p = self.colors;
         let (title, button, body) = match editor.mode {
+            Edit::Agents => (
+                crate::strings::AGENT_ACCESS,
+                crate::strings::COPY_LAUNCHER,
+                self.agents_form(editor, cx),
+            ),
             Edit::Account(id, provider) => {
                 let (title, button) = if id.is_some() {
                     (

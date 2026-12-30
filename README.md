@@ -8,7 +8,7 @@ Install [rustup](https://rustup.rs/) and the Xcode Command Line Tools.
 
 ```sh
 cargo run --locked
-cargo test --locked
+cargo test --workspace --locked
 ```
 
 ## Cloud accounts
@@ -25,3 +25,9 @@ cargo run --release --locked -p rummio-desktop --features measure -- --measure
 The storage test generates paginated TOS and S3 responses for 100,000 and 1,000,000 objects. It counts HTTP response body bytes and measures SDK processing without network latency. The native test draws 100,000 generated rows in pages, reports draw times and checks row lifetimes after closing the tab. Use Activity Monitor for process memory.
 
 Each browser tab holds up to 8,192 rows. Sorting and filtering apply to the current page. **Next page** advances the listing and **Refresh** restarts it. Two background tabs can retain pages. The app does not write object contents or diagnostic logs to disk.
+
+## Agent access
+
+Build both binaries with `cargo build --workspace --locked`. Open a cloud folder, choose **Agent access**, then **Grant & copy config**. Keep this configuration private. Each launcher can list and inspect one folder tree over stdio. Account edits invalidate its grants. Use **Revoke** to stop access.
+
+A grant allows two concurrent calls, 100 entries per page and one active cursor per session. Storage calls share a daily limit of 1,000 calls and 256 MiB per grant, with up to 4 MiB reserved per call. All agent processes share eight storage slots. Desktop browsing has its own limit.

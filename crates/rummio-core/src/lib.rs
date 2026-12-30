@@ -1,4 +1,5 @@
 //! Shared account state, credential references and read-only browsing.
+pub mod agent;
 mod state;
 pub use rummio_storage::{
     Credentials, Meter, Object, Properties, Provider, Usage, check_key, https_endpoint,
@@ -20,6 +21,12 @@ use tokio::{
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("Access denied. Check the grant in Rummio.")]
+    Forbidden,
+    #[error("The request exceeds the current access budget.")]
+    Budget,
+    #[error("The cursor expired. Start a new listing.")]
+    Cursor,
     #[error("Could not open or update local account data.")]
     Database(#[from] rusqlite::Error),
     #[error("The account data is incomplete or invalid.")]

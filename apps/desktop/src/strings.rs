@@ -133,3 +133,13 @@ pub const AMBIGUOUS_PATH: &str = "This path cannot be opened without changing th
 pub const DISCOVERY_FAILED: &str = "Could not list buckets";
 
 pub const NEXT_PAGE: &str = "Next page →";
+pub const AGENT_NAME: &str = "Agent name";
+pub const AGENT_ACCESS: &str = "Agent access";
+pub const COPY_LAUNCHER: &str = "Grant & copy config";
+pub const REVOKE: &str = "Revoke";
+pub const CHOOSE_SCOPE: &str = "Open a cloud folder to grant read-only access.";
+pub const AGENT_HINT: &str =
+    "This agent can read the folder and its subfolders. Keep the copied MCP configuration private.";
+pub const GRANT_CREATED: &str = "MCP configuration copied. Keep it private.";
+pub const GRANT_EXPIRED: &str = "Expired";
+pub const BUILD_MCP: &str = "Build rummio-mcp next to Rummio before creating a grant.";

@@ -65,10 +65,11 @@ impl State {
                 PRIMARY KEY(account,bucket,prefix)
              );",
         )?;
+        state.db()?.execute_batch(super::agent::SCHEMA)?;
         Ok(state)
     }
 
-    fn db(&self) -> Result<Connection, Error> {
+    pub(super) fn db(&self) -> Result<Connection, Error> {
         let conn = Connection::open(&self.path)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         Ok(conn)
@@ -403,5 +404,144 @@ mod tests {
         state.save(account("one"), Some(example())).unwrap();
         assert!(state.save(account("one"), Some(example())).is_err());
         assert_eq!(vault.0.lock().unwrap().len(), 1);
+    }
+    #[tokio::test]
+    async fn two_clients_share_concurrency_and_daily_limits() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("db");
+        let vault = Arc::new(FakeVault::default());
+        let state = State::open(file.clone(), vault.clone()).unwrap();
+        let a = state.save(account("test"), Some(example())).unwrap();
+        let client = crate::Client::new(state.clone());
+        let (_, token) = client
+            .grant(source_for(&a), "allowed/".into(), "test".into())
+            .await
+            .unwrap();
+        let hash = Sha256::digest(token.as_bytes());
+        let second = State::open(file, vault).unwrap();
+        let _one = state.claim(&hash, "allowed/").unwrap();
+        let _two = second.claim(&hash, "allowed/data").unwrap();
+        assert!(matches!(state.claim(&hash, "allowed/"), Err(Error::Budget)));
+        state
+            .db()
+            .unwrap()
+            .execute("UPDATE leases SET expires=0", [])
+            .unwrap();
+        state
+            .db()
+            .unwrap()
+            .execute("UPDATE grants SET calls=1000", [])
+            .unwrap();
+        assert!(matches!(
+            second.claim(&hash, "allowed/"),
+            Err(Error::Budget)
+        ));
+        state
+            .db()
+            .unwrap()
+            .execute("UPDATE grants SET calls=0,reserved=268435456", [])
+            .unwrap();
+        assert!(matches!(
+            second.claim(&hash, "allowed/"),
+            Err(Error::Budget)
+        ));
+    }
+
+    fn source_for(a: &Account) -> Source {
+        Source {
+            account: a.id.clone(),
+            revision: a.revision,
+            bucket: a.buckets[0].name.clone(),
+        }
+    }
+
+    #[tokio::test]
+    async fn grants_are_bound_to_the_original_account_and_are_revocable() {
+        use crate::Client;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("db");
+        let vault = Arc::new(FakeVault::default());
+        let state = State::open(file.clone(), vault.clone()).unwrap();
+        let a = state.save(account("one"), Some(example())).unwrap();
+        let b = state.save(account("two"), Some(example())).unwrap();
+        let desktop = Client::new(state.clone());
+        let other = Client::new(State::open(file, vault).unwrap());
+        assert!(
+            desktop
+                .grant(source_for(&a), "a".into(), "agent".into())
+                .await
+                .is_err()
+        );
+        let (g, token) = desktop
+            .grant(source_for(&a), "a/".into(), "agent".into())
+            .await
+            .unwrap();
+        let agent = other.agent(&token);
+        assert_eq!(agent.location().await.unwrap(), g);
+        assert_ne!(agent.location().await.unwrap().account, b.name);
+        assert!(matches!(
+            other.agent("wrong").location().await,
+            Err(Error::Forbidden)
+        ));
+        for path in ["", "b/", "ab/", "a/../b", "a//b", "/a/"] {
+            assert!(matches!(
+                agent.stat(path.into()).await,
+                Err(Error::Forbidden)
+            ));
+        }
+        assert!(matches!(
+            agent.list("a/".into(), None, 101).await,
+            Err(Error::Budget)
+        ));
+        assert!(matches!(
+            agent.list("a/".into(), Some("unknown".into()), 1).await,
+            Err(Error::Cursor)
+        ));
+        desktop.revoke(g.id).await.unwrap();
+        assert!(matches!(agent.location().await, Err(Error::Forbidden)));
+        let (_, new_token) = desktop
+            .grant(source_for(&a), "a/".into(), "agent".into())
+            .await
+            .unwrap();
+        state.save(a, Some(example())).unwrap();
+        assert!(matches!(
+            other.agent(&new_token).location().await,
+            Err(Error::Forbidden)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires explicit credentials and a nonempty TOS folder"]
+    async fn authorized_live_listing_and_stat() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::open(dir.path().join("db"), Arc::new(FakeVault::default())).unwrap();
+        let var = |key| std::env::var(key).expect("test settings");
+        let creds =
+            Credentials::new(var("RUMMIO_TEST_AK"), var("RUMMIO_TEST_SK"), String::new()).unwrap();
+        let mut a = account("integration");
+        a.regions[0].code = var("RUMMIO_TEST_REGION");
+        a.buckets[0].region = a.regions[0].code.clone();
+        a.buckets[0].name = var("RUMMIO_TEST_BUCKET");
+        let a = state.save(a, Some(creds)).unwrap();
+        let client = crate::Client::new(state);
+        let prefix = var("RUMMIO_TEST_PREFIX");
+        let (grant, token) = client
+            .grant(source_for(&a), prefix.clone(), "test".into())
+            .await
+            .unwrap();
+        let agent = client.agent(&token);
+        let first = agent.list(prefix.clone(), None, 1).await.unwrap();
+        assert_eq!(first.objects.len(), 1);
+        let second = agent.list(prefix.clone(), first.cursor, 1).await.unwrap();
+        assert_eq!(second.objects.len(), 1);
+        let row = &second.objects[0];
+        let props = agent.stat(format!("{prefix}{}", row.name)).await.unwrap();
+        assert_eq!(row.size, Some(props.size));
+        client.revoke(grant.id).await.unwrap();
+        assert!(matches!(
+            agent.list(prefix, None, 1).await,
+            Err(Error::Forbidden)
+        ));
     }
 }

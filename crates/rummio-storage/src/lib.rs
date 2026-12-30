@@ -239,7 +239,7 @@ impl Store {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Properties {
     pub size: u64,
     pub etag: Option<String>,
@@ -248,7 +248,7 @@ pub struct Properties {
     pub modified: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Object {
     pub name: String,
     pub size: Option<u64>,

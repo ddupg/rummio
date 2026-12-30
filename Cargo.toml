@@ -1,5 +1,6 @@
 [workspace]
-members = ["apps/desktop", "crates/rummio-core", "crates/rummio-storage"]
+default-members = ["apps/desktop"]
+members = ["apps/desktop", "apps/mcp", "crates/rummio-core", "crates/rummio-storage"]
 resolver = "3"
 
 [workspace.package]
