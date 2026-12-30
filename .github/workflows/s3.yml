@@ -1,0 +1,38 @@
+name: S3 integration
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rustfs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Start RustFS on loopback
+        run: |
+          docker run --rm --detach --name rustfs --publish 127.0.0.1:19047:9000 \
+            -e RUSTFS_ACCESS_KEY=rummio-local -e RUSTFS_SECRET_KEY=local-test-only-0000 \
+            -e RUSTFS_CONSOLE_ENABLE=false \
+            rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620 /data
+          curl --fail --retry 15 --retry-connrefused --retry-delay 2 http://127.0.0.1:19047/health
+      - name: Create test bucket
+        env:
+          AWS_ACCESS_KEY_ID: rummio-local
+          AWS_SECRET_ACCESS_KEY: local-test-only-0000
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: aws --region us-east-1 --endpoint-url http://127.0.0.1:19047 s3api create-bucket --bucket rummio-integration
+      - run: cargo test --locked -p rummio-storage --lib integration::rustfs_round_trip -- --ignored --exact
+      - if: always()
+        run: docker stop rustfs

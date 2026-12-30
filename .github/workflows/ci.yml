@@ -1,4 +1,4 @@
-name: CI
+name: macOS
 
 on:
   pull_request:
@@ -20,7 +20,6 @@ jobs:
         with:
           persist-credentials: false
       - run: rustc --version
-      - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked

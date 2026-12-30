@@ -521,4 +521,6 @@ mod providers {
 }
 
 #[cfg(test)]
+mod integration;
+#[cfg(test)]
 mod large_directory;
