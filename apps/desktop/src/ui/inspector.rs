@@ -150,6 +150,47 @@ impl Workspace {
                         .child(field(crate::strings::MODIFIED, entry.modified.to_string()))
                 },
             )
+            .when(self.inspection_target().is_some(), |el| {
+                let result = self.properties.as_ref().and_then(|p| p.result.as_ref());
+                let title = if self.properties.is_some() && result.is_none() {
+                    crate::strings::FETCHING
+                } else {
+                    crate::strings::FETCH_PROPERTIES
+                };
+                let mut el = el.child(
+                    button("refresh-cw", title)
+                        .mt(px(8.))
+                        .cursor_pointer()
+                        .on_click(Self::click(Command::Properties, cx)),
+                );
+                match result {
+                    Some(Ok(props)) => {
+                        for (title, value) in [
+                            (crate::strings::ETAG, &props.etag),
+                            (crate::strings::VERSION, &props.version),
+                            (crate::strings::CONTENT_TYPE, &props.content_type),
+                        ] {
+                            if let Some(value) = value {
+                                let copy = value.clone();
+                                el = el.child(
+                                    field(title, value.clone())
+                                        .id(title)
+                                        .cursor_pointer()
+                                        .tooltip(move |w, cx| {
+                                            Tooltip::new(copy.clone()).build(w, cx)
+                                        })
+                                        .on_click(Self::click(Command::Copy(value.clone()), cx)),
+                                );
+                            }
+                        }
+                    }
+                    Some(Err(e)) => {
+                        el = el.child(div().mt(px(8.)).child(e.clone()));
+                    }
+                    None => {}
+                }
+                el
+            })
             .child(section(crate::strings::LOCATION))
             .child(
                 row()

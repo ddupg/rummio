@@ -1,7 +1,7 @@
 mod chrome;
 mod cloud;
 mod settings;
-use crate::regions::{Network, NetworkEndpoint, ProviderRegions, Region};
+use crate::regions::{Network, ProviderRegions, Region};
 mod inspector;
 mod pane;
 mod style;
@@ -19,7 +19,7 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use style::*;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -64,6 +64,9 @@ pub struct Workspace {
     saving: bool,
     notice: Option<String>,
     next_request: u64,
+    discovery: HashMap<AccountId, cloud::Discovery>,
+    pending_favorites: HashSet<Location>,
+    properties: Option<cloud::Inspection>,
 }
 
 #[derive(Clone)]
@@ -73,6 +76,9 @@ enum Command {
     New,
     AddAccount,
     ManageAccount(AccountId),
+    Discover(AccountId),
+    Properties,
+    Dismiss,
     AddBucket(AccountId, Region),
     RegionSettings(AccountId, Region),
     Fold(AccountId, Region),
@@ -113,6 +119,9 @@ impl Workspace {
             saving: false,
             notice: None,
             next_request: 0,
+            discovery: Default::default(),
+            pending_favorites: Default::default(),
+            properties: None,
         }
     }
 
@@ -274,6 +283,9 @@ impl Workspace {
             }
             New => browser.add(browser.current().loc.clone()),
             AddAccount => self.edit(Edit::Account(None, Provider::Tos), window, cx),
+            Discover(id) => self.discover(id, cx),
+            Properties => self.inspect(cx),
+            Dismiss => self.notice = None,
             ManageAccount(id) => {
                 let provider = browser.account(id).provider;
                 self.edit(Edit::Account(Some(id), provider), window, cx);
@@ -309,7 +321,7 @@ impl Workspace {
             }
             Favorite(i) => {
                 browser.focus(i);
-                browser.favorite(browser.current().loc.clone());
+                self.toggle_favorite(cx);
             }
             History(i, next) => {
                 browser.focus(i);
@@ -442,6 +454,13 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.load_visible(cx);
+        if self
+            .properties
+            .as_ref()
+            .is_some_and(|p| Some(&p.target) != self.inspection_target().as_ref())
+        {
+            self.properties = None;
+        }
         self.colors = Palette::new(cx.theme().is_dark());
         let p = self.colors;
         let width = f32::from(window.viewport_size().width);
@@ -502,7 +521,8 @@ impl Render for Workspace {
                         .rounded(px(6.))
                         .bg(p.paper)
                         .shadow_md()
-                        .child(label(error)),
+                        .child(label(error))
+                        .child(self.tool("x", crate::strings::CLOSE, Command::Dismiss, cx)),
                 )
             })
             .when_some(self.editor.as_ref().filter(|e| e.mode.modal()), |el, e| {

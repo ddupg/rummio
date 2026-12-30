@@ -1,6 +1,6 @@
 //! Shared account state, credential references and read-only browsing.
 mod state;
-pub use rummio_storage::{Credentials, Object, Provider, https_endpoint};
+pub use rummio_storage::{Credentials, Object, Properties, Provider, check_key, https_endpoint};
 use rummio_storage::{Store, Target};
 use serde::{Deserialize, Serialize};
 pub use state::State;
@@ -24,9 +24,9 @@ pub enum Error {
     InvalidAccount,
     #[error("The account changed. Reload it before continuing.")]
     Stale,
-    #[error("The account is missing or disabled.")]
+    #[error("Account, region or bucket unavailable. Re-enable it or add the bucket again.")]
     Missing,
-    #[error("Credentials are unavailable. Update this account in Keychain.")]
+    #[error("Credentials unavailable. Update the keys in account settings.")]
     Credentials,
     #[error("The background operation stopped.")]
     Stopped,
@@ -50,16 +50,25 @@ pub struct Region {
     pub discover: bool,
 }
 
+impl Network {
+    pub fn default_host(self, provider: Provider, code: &str) -> Option<String> {
+        match (provider, self) {
+            (Provider::Tos, Self::Public) => Some(format!("tos-{code}.volces.com")),
+            (Provider::Tos, Self::Private) => Some(format!("tos-{code}.ivolces.com")),
+            (Provider::S3, Self::Public) => Some(format!("s3.{code}.amazonaws.com")),
+            _ => None,
+        }
+    }
+}
+
 impl Region {
     pub fn endpoint(&self, provider: Provider) -> Result<String, Error> {
-        let code = &self.code;
-        let host = match (provider, self.network) {
-            (Provider::Tos, Network::Public) => format!("tos-{code}.volces.com"),
-            (Provider::Tos, Network::Private) => format!("tos-{code}.ivolces.com"),
-            (Provider::S3, Network::Public) => format!("s3.{code}.amazonaws.com"),
-            _ => self.custom_endpoint.clone(),
-        };
-        Ok(https_endpoint(&host)?)
+        Ok(https_endpoint(
+            &self
+                .network
+                .default_host(provider, &self.code)
+                .unwrap_or_else(|| self.custom_endpoint.clone()),
+        )?)
     }
 }
 
@@ -153,6 +162,13 @@ pub struct Source {
     pub bucket: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Favorite {
+    pub account: String,
+    pub bucket: String,
+    pub prefix: String,
+}
+
 struct CachedStore {
     last_used: Instant,
     credentials: Credentials,
@@ -180,6 +196,61 @@ impl Client {
         task::spawn_blocking(move || state.accounts())
             .await
             .map_err(|_| Error::Stopped)?
+    }
+
+    pub async fn favorites(&self) -> Result<Vec<Favorite>, Error> {
+        let state = self.state.clone();
+        task::spawn_blocking(move || state.favorites())
+            .await
+            .map_err(|_| Error::Stopped)?
+    }
+
+    pub async fn set_favorite(&self, fav: Favorite, add: bool) -> Result<(), Error> {
+        let state = self.state.clone();
+        task::spawn_blocking(move || state.set_favorite(fav, add))
+            .await
+            .map_err(|_| Error::Stopped)?
+    }
+
+    pub async fn discover(&self, account: String, revision: i64) -> Result<Account, Error> {
+        let _permit = self.permits.acquire().await.map_err(|_| Error::Stopped)?;
+        let state = self.state.clone();
+        let (account, creds) = task::spawn_blocking(move || {
+            let (a, key) = state.resolve(&Source {
+                account,
+                revision,
+                bucket: String::new(),
+            })?;
+            Ok::<_, Error>((a, state.credentials(&key)?))
+        })
+        .await
+        .map_err(|_| Error::Stopped)??;
+        let r = account
+            .regions
+            .iter()
+            .find(|r| r.enabled && r.discover)
+            .ok_or(Error::Missing)?;
+        let listed = timeout(
+            Duration::from_secs(45),
+            rummio_storage::discover(
+                account.provider,
+                &r.code,
+                &r.endpoint(account.provider)?,
+                &creds,
+            ),
+        )
+        .await
+        .map_err(|_| rummio_storage::Error::Timeout)??;
+        let state = self.state.clone();
+        task::spawn_blocking(move || state.discovered(account, listed))
+            .await
+            .map_err(|_| Error::Stopped)?
+    }
+
+    pub async fn stat(&self, source: Source, key: &str) -> Result<Properties, Error> {
+        let _permit = self.permits.acquire().await.map_err(|_| Error::Stopped)?;
+        let store = self.store(source).await?;
+        Ok(store.stat(key).await?)
     }
 
     pub async fn save(

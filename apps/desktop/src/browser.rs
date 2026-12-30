@@ -2,7 +2,7 @@ use crate::regions::{BEIJING, Bucket, Network, OREGON, Region, RegionConfig, SHA
 use crate::sample::{self, Entry, Listing};
 use gpui_kit::{ScrollStrategy, UniformListScrollHandle};
 
-use crate::regions::{NetworkEndpoint, ProviderRegions};
+use crate::regions::ProviderRegions;
 pub use rummio_core::Provider;
 use std::sync::Arc;
 
@@ -84,7 +84,7 @@ impl CloudAccount {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Location {
     pub account: AccountId,
     pub bucket: String,
@@ -424,7 +424,9 @@ impl Browser {
     ) -> Result<(), &'static str> {
         let account = &mut self.accounts[id.0];
         let endpoint = endpoint.trim();
-        if network.endpoint(account.provider, region).is_none()
+        if network
+            .default_host(account.provider, region.code)
+            .is_none()
             && (endpoint.is_empty()
                 || endpoint.chars().any(char::is_whitespace)
                 || endpoint.contains('@'))
@@ -460,10 +462,15 @@ impl Browser {
     pub fn go(&mut self, uri: &str) -> Result<(), &'static str> {
         let id = self.current().loc.account;
         let account = self.account(id);
-        let loc = Location::parse(id, account.provider, uri).ok_or(crate::strings::INVALID_URI)?;
+        let mut loc =
+            Location::parse(id, account.provider, uri).ok_or(crate::strings::INVALID_URI)?;
         if account.bucket_region(&loc.bucket).is_none() {
             return Err(crate::strings::BUCKET_NOT_ADDED);
         }
+        if !loc.prefix.is_empty() && !loc.prefix.ends_with('/') {
+            loc.prefix.push('/');
+        }
+        rummio_core::check_key(&loc.prefix).map_err(|_| crate::strings::AMBIGUOUS_PATH)?;
         self.current_mut().navigate(loc);
         Ok(())
     }
@@ -686,6 +693,7 @@ mod tests {
         }
         assert!(Location::parse(AccountId::DEV, Provider::Tos, "tos:///missing-bucket").is_none());
         let mut b = Browser::new();
+        assert!(b.go("tos://robotics-lab/a//b/").is_err());
         let prod = b.tabs[1].loc.clone();
         assert_eq!(prod.uri(Provider::Tos), b.tabs[0].loc.uri(Provider::Tos));
         b.favorite(prod.clone());

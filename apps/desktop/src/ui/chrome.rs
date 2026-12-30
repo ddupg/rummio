@@ -42,10 +42,21 @@ impl Workspace {
                     .on_click(Self::click(Command::Open(fav.clone()), cx)),
             );
         }
-        tree = tree.child(heading(crate::strings::SAMPLE_ACCOUNTS));
-        for (index, account) in self.browser.accounts.iter().enumerate() {
-            if index == 3 {
-                tree = tree.child(heading(crate::strings::CLOUD_ACCOUNTS));
+        let accounts = self.browser.accounts.iter().enumerate();
+        let mut previous = None;
+        for (index, account) in accounts
+            .clone()
+            .filter(|(_, a)| a.binding.is_some())
+            .chain(accounts.filter(|(_, a)| a.binding.is_none()))
+        {
+            let live = account.binding.is_some();
+            if previous != Some(live) {
+                tree = tree.child(heading(if live {
+                    crate::strings::CLOUD_ACCOUNTS
+                } else {
+                    crate::strings::SAMPLE_ACCOUNTS
+                }));
+                previous = Some(live);
             }
             let id = AccountId(index);
             let collapsed = self.collapsed.contains(&id);
@@ -77,6 +88,26 @@ impl Workspace {
                             .flex_1()
                             .font_weight(FontWeight::SEMIBOLD),
                     )
+                    .when(
+                        account.binding.is_some()
+                            && account.regions.iter().any(|r| r.enabled && r.discover),
+                        |el| {
+                            let shape = match self.discovery.get(&id) {
+                                Some(cloud::Discovery::Loading) => "loader",
+                                Some(cloud::Discovery::Failed(_)) => "circle-alert",
+                                None => "refresh-cw",
+                            };
+                            el.child(
+                                self.tool(
+                                    shape,
+                                    crate::strings::REFRESH_BUCKETS,
+                                    Command::Discover(id),
+                                    cx,
+                                )
+                                .size(px(22.)),
+                            )
+                        },
+                    )
                     .child(
                         self.tool(
                             "ellipsis",
@@ -89,6 +120,17 @@ impl Workspace {
                     .on_click(Self::click(Command::Toggle(id), cx)),
             );
             if !collapsed {
+                if let Some(cloud::Discovery::Failed(error)) = self.discovery.get(&id) {
+                    let message = error.clone();
+                    group = group.child(
+                        label(crate::strings::DISCOVERY_FAILED)
+                            .id("discovery-failure")
+                            .pl(px(24.))
+                            .text_size(px(12.))
+                            .text_color(p.quiet)
+                            .tooltip(move |w, cx| Tooltip::new(message.clone()).build(w, cx)),
+                    );
+                }
                 for config in account.regions.iter().filter(|c| c.enabled) {
                     let region = config.region;
                     let folded = self.folded_regions.contains(&(id, region));

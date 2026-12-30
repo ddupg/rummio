@@ -88,18 +88,38 @@ impl Workspace {
                 let state = init.await.map_err(|_| rummio_core::Error::Stopped)??;
                 let client = Client::new(state);
                 let accounts = client.accounts().await?;
-                Ok::<_, rummio_core::Error>((client, accounts))
+                let favorites = client.favorites().await?;
+                Ok::<_, rummio_core::Error>((client, accounts, favorites))
             }
             .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((client, accounts)) => {
+                    Ok((client, accounts, favorites)) => {
                         this.cloud = Some(client);
                         for account in accounts {
                             match CloudAccount::from_record(account) {
                                 Ok(a) => this.browser.accounts.push(a),
                                 Err(e) => this.notice = Some(e),
                             }
+                        }
+                        if this.browser.accounts.iter().any(|a| a.binding.is_some()) {
+                            this.browser.favorites.clear();
+                        }
+                        for fav in favorites {
+                            if let Some(index) = this.browser.accounts.iter().position(|a| {
+                                a.binding.as_ref().is_some_and(|(id, _)| *id == fav.account)
+                            }) {
+                                this.browser.favorites.push(Location::new(
+                                    AccountId(index),
+                                    &fav.bucket,
+                                    &fav.prefix,
+                                ));
+                            } else {
+                                this.notice = Some(strings::MISSING_FAVORITE.into())
+                            }
+                        }
+                        for index in 3..this.browser.accounts.len() {
+                            this.discover(AccountId(index), cx);
                         }
                         if this.browser.accounts.len() > 3
                             && this.browser.tabs.len() == 3
@@ -164,6 +184,7 @@ impl Workspace {
                         loc.prefix.push('/');
                     }
                 }
+                rummio_core::check_key(&loc.prefix).map_err(|e| e.to_string())?;
                 open = Some(loc);
                 id
             }
@@ -224,7 +245,9 @@ impl Workspace {
         self.collapsed.remove(&id);
         if id.0 == self.browser.accounts.len() {
             self.browser.accounts.push(current);
-            self.tree_scroll.scroll_to_bottom();
+            self.tree_scroll.set_offset(point(px(0.), px(0.)));
+            self.collapsed
+                .extend([AccountId::DEV, AccountId::PRODUCTION, AccountId::ARCHIVE]);
         } else {
             let live = current.binding.is_some();
             self.browser.accounts[id.0] = current;
@@ -235,6 +258,10 @@ impl Workspace {
                     }
                 }
             }
+        }
+        self.discovery.remove(&id);
+        if open.is_none() {
+            self.discover(id, cx);
         }
         if let Some(loc) = open {
             if let Some(region) = self.browser.region(&loc) {
@@ -315,5 +342,149 @@ impl Workspace {
                 }
             }));
         }
+    }
+}
+pub(super) enum Discovery {
+    Loading,
+    Failed(String),
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct Target {
+    source: Source,
+    key: String,
+}
+pub(super) struct Inspection {
+    pub target: Target,
+    pub result: Option<Result<rummio_core::Properties, String>>,
+    request: u64,
+}
+
+impl Workspace {
+    pub(super) fn discover(&mut self, id: AccountId, cx: &mut Context<Self>) {
+        let account = self.browser.account(id);
+        if !account.regions.iter().any(|r| r.enabled && r.discover)
+            || matches!(self.discovery.get(&id), Some(Discovery::Loading))
+        {
+            return;
+        }
+        let (Some(binding), Some(client)) = (account.binding.clone(), self.cloud.clone()) else {
+            return;
+        };
+        self.discovery.insert(id, Discovery::Loading);
+        let (name, revision) = binding.clone();
+        let work = tokio::spawn(async move { client.discover(name, revision).await });
+        cx.spawn(async move |this, cx| {
+            let result = work
+                .await
+                .unwrap_or(Err(rummio_core::Error::Stopped))
+                .map_err(|e| e.to_string())
+                .and_then(CloudAccount::from_record);
+            let _ = this.update(cx, |this, cx| {
+                if this.browser.account(id).binding.as_ref() != Some(&binding) {
+                    return;
+                }
+                match result {
+                    Ok(a) => {
+                        this.discovery.remove(&id);
+                        let old = &this.browser.accounts[id.0];
+                        for tab in &mut this.browser.tabs {
+                            if tab.loc.account == id
+                                && old.bucket_region(&tab.loc.bucket)
+                                    != a.bucket_region(&tab.loc.bucket)
+                            {
+                                tab.refresh();
+                            }
+                        }
+                        this.browser.accounts[id.0] = a;
+                    }
+                    Err(e) => {
+                        this.discovery.insert(id, Discovery::Failed(e));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn toggle_favorite(&mut self, cx: &mut Context<Self>) {
+        let loc = self.browser.current().loc.clone();
+        let Some((account, _)) = self.browser.account(loc.account).binding.clone() else {
+            self.browser.favorite(loc);
+            return;
+        };
+        let Some(client) = self.cloud.clone() else {
+            return;
+        };
+        if !self.pending_favorites.insert(loc.clone()) {
+            return;
+        }
+        let add = !self.browser.favorites.contains(&loc);
+        let fav = rummio_core::Favorite {
+            account,
+            bucket: loc.bucket.clone(),
+            prefix: loc.prefix.clone(),
+        };
+        cx.spawn(async move |this, cx| {
+            let result = client.set_favorite(fav, add).await;
+            let _ = this.update(cx, |this, cx| {
+                this.pending_favorites.remove(&loc);
+                match result {
+                    Ok(()) => this.browser.favorite(loc),
+                    Err(e) => this.notice = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn inspection_target(&self) -> Option<Target> {
+        let tab = self.browser.current();
+        let selected = tab.selected.as_ref().filter(|e| !e.folder())?;
+        let (account, revision) = self.browser.account(tab.loc.account).binding.clone()?;
+        Some(Target {
+            source: Source {
+                account,
+                revision,
+                bucket: tab.loc.bucket.clone(),
+            },
+            key: format!("{}{}", tab.loc.prefix, selected.name),
+        })
+    }
+
+    pub(super) fn inspect(&mut self, cx: &mut Context<Self>) {
+        let (Some(client), Some(target)) = (self.cloud.clone(), self.inspection_target()) else {
+            return;
+        };
+        if self.properties.as_ref().is_some_and(|p| p.result.is_none()) {
+            return;
+        }
+        self.next_request += 1;
+        let request = self.next_request;
+        let key = target.key.clone();
+        let source = target.source.clone();
+        self.properties = Some(Inspection {
+            target,
+            request,
+            result: None,
+        });
+        let work = tokio::spawn(async move { client.stat(source, &key).await });
+        cx.spawn(async move |this, cx| {
+            let result = work
+                .await
+                .unwrap_or(Err(rummio_core::Error::Stopped))
+                .map_err(|e| e.to_string());
+            let _ = this.update(cx, |this, cx| {
+                if let Some(inspection) = &mut this.properties
+                    && inspection.request == request
+                {
+                    inspection.result = Some(result);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }
