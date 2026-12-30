@@ -63,34 +63,26 @@ impl Workspace {
                     .font_weight(FontWeight::MEDIUM),
             )
             .child(Input::new(&editor.field));
-        if existing.is_none() {
-            body = body.child(
-                row().gap(px(12.)).children(
-                    [
-                        crate::strings::ACCESS_KEY_ID,
-                        crate::strings::SECRET_ACCESS_KEY,
-                    ]
-                    .map(|name| {
-                        col()
-                            .flex_1()
-                            .gap(px(6.))
-                            .child(label(name).font_weight(FontWeight::MEDIUM))
-                            .child(
-                                row()
-                                    .h(px(31.))
-                                    .px(px(10.))
-                                    .gap(px(7.))
-                                    .rounded(px(6.))
-                                    .bg(p.wash)
-                                    .border_1()
-                                    .border_color(p.edge)
-                                    .text_color(p.quiet)
-                                    .child(icon("lock-keyhole", 13., p.quiet))
-                                    .child(crate::strings::DEMO_ONLY),
-                            )
-                    }),
-                ),
-            );
+        if let Some([ak, sk, token]) = &editor.secrets {
+            body = body
+                .child(
+                    row().gap(px(10.)).children(
+                        [
+                            (ak, crate::strings::ACCESS_KEY_ID),
+                            (sk, crate::strings::SECRET_ACCESS_KEY),
+                        ]
+                        .map(|(field, title)| {
+                            col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(5.))
+                                .child(label(title))
+                                .child(Input::new(field))
+                        }),
+                    ),
+                )
+                .child(label(crate::strings::SESSION_TOKEN))
+                .child(Input::new(token));
         }
         body = body.child(
             row()
@@ -137,10 +129,12 @@ impl Workspace {
             }
             body = body.child(line);
         }
-        let note = if existing.is_some() {
+        let note = if editor.secrets.is_some() && existing.is_some() {
+            crate::strings::KEEP_CREDENTIALS
+        } else if existing.is_some() {
             crate::strings::HIDE_REGION_HINT
         } else {
-            crate::strings::OFFLINE_HINT
+            crate::strings::KEYCHAIN_HINT
         };
         body.child(
             label(note)
@@ -264,6 +258,13 @@ impl Workspace {
         } else {
             body = body.child(Input::new(&editor.field));
         }
+        if account.binding.is_some() {
+            return body.child(
+                label(crate::strings::MANUAL_HINT)
+                    .text_color(p.quiet)
+                    .text_size(px(12.)),
+            );
+        }
         let hint = if account.list_denied {
             crate::strings::MANUAL_ONLY
         } else {
@@ -326,6 +327,12 @@ impl Workspace {
                             .font_weight(FontWeight::MEDIUM),
                     )
                     .child(Input::new(&editor.field))
+                    .when_some(editor.prefix.as_ref(), |el, prefix| {
+                        el.child(
+                            label(crate::strings::START_PREFIX).font_weight(FontWeight::MEDIUM),
+                        )
+                        .child(Input::new(prefix))
+                    })
                     .child(
                         label(crate::strings::MANUAL_HINT)
                             .text_size(px(12.))
@@ -372,7 +379,7 @@ impl Workspace {
                             .min_h_0()
                             .child(body),
                     )
-                    .when_some(editor.error, |el, error| {
+                    .when_some(editor.error.clone(), |el, error| {
                         el.child(label(error).flex_none().text_color(rgb(0xde5341)))
                     })
                     .child(
@@ -402,7 +409,11 @@ impl Workspace {
                                     .rounded(px(7.))
                                     .cursor_pointer()
                                     .text_color(white())
-                                    .child(button)
+                                    .child(if self.saving {
+                                        crate::strings::SAVING
+                                    } else {
+                                        button
+                                    })
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.submit(window, cx)),
                                     ),

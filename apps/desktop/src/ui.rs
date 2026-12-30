@@ -1,6 +1,7 @@
 mod chrome;
+mod cloud;
 mod settings;
-use crate::regions::{Network, Region};
+use crate::regions::{Network, NetworkEndpoint, ProviderRegions, Region};
 mod inspector;
 mod pane;
 mod style;
@@ -42,7 +43,9 @@ struct Editor {
     regions: Vec<Region>,
     network: Network,
     discover: bool,
-    error: Option<&'static str>,
+    error: Option<String>,
+    secrets: Option<[Entity<InputState>; 3]>,
+    prefix: Option<Entity<InputState>>,
     _events: Subscription,
 }
 
@@ -57,6 +60,10 @@ pub struct Workspace {
     colors: Palette,
     editor: Option<Editor>,
     details: bool,
+    cloud: Option<rummio_core::Client>,
+    saving: bool,
+    notice: Option<String>,
+    next_request: u64,
 }
 
 #[derive(Clone)]
@@ -90,6 +97,7 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        Self::initialize(cx);
         Self {
             browser: Browser::new(),
             focus,
@@ -101,6 +109,10 @@ impl Workspace {
             colors: Palette::new(cx.theme().is_dark()),
             editor: None,
             details: false,
+            cloud: None,
+            saving: false,
+            notice: None,
+            next_request: 0,
         }
     }
 
@@ -173,7 +185,21 @@ impl Workspace {
                 input.select_all(window, cx);
             });
         }
+        let secrets = match mode {
+            Edit::Account(existing, _)
+                if existing.is_none_or(|id| self.browser.account(id).binding.is_some()) =>
+            {
+                Some(std::array::from_fn(|_| {
+                    cx.new(|cx| InputState::new(window, cx).masked(true))
+                }))
+            }
+            _ => None,
+        };
         self.editor = Some(Editor {
+            secrets,
+            prefix: matches!(mode, Edit::Bucket(..)).then(|| {
+                cx.new(|cx| InputState::new(window, cx).placeholder("datasets/training/"))
+            }),
             mode,
             field,
             regions,
@@ -185,44 +211,47 @@ impl Workspace {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = &mut self.editor else {
-            return;
-        };
-        let value = editor.field.read(cx).value();
-        let result = match editor.mode {
-            Edit::Filter => Ok(()),
-            Edit::Path => self.browser.go(&value),
-            Edit::Account(existing, provider) => self
-                .browser
-                .save_account(existing, provider, &value, &editor.regions)
-                .map(|id| {
-                    self.sidebar = true;
-                    self.collapsed.remove(&id);
-                    if existing.is_none() {
-                        self.tree_scroll.scroll_to_bottom();
-                    }
-                }),
-            Edit::Bucket(id, region) => self.browser.add_bucket(id, region, &value).map(|()| {
-                self.collapsed.remove(&id);
-                self.folded_regions.remove(&(id, region));
-            }),
-            Edit::Network(id, region) => {
-                self.browser
-                    .save_network(id, region, editor.network, &value, editor.discover)
-            }
-        };
-        if let Err(error) = result {
-            editor.error = Some(error);
-            cx.notify();
+        if self.saving {
             return;
         }
-        self.editor = None;
-        self.focus.focus(window, cx);
+        let Some(editor) = self.editor.as_ref() else {
+            return;
+        };
+        let result = match editor.mode {
+            Edit::Filter => Ok(()),
+            Edit::Path => self
+                .browser
+                .go(&editor.field.read(cx).value())
+                .map_err(str::to_owned),
+            _ => self.save_form(window, cx),
+        };
+        if let Err(error) = result {
+            if let Some(editor) = &mut self.editor {
+                editor.error = Some(error);
+            }
+        } else if !self.saving {
+            self.editor = None;
+            self.focus.focus(window, cx);
+        }
         cx.notify();
     }
 
     fn dispatch(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
         use Command::*;
+        if self.saving {
+            return;
+        }
+        if matches!(cmd, Cancel)
+            && self.editor.is_none()
+            && !self.details
+            && self.browser.current().request.is_some()
+        {
+            let tab = self.browser.current_mut();
+            tab.loader = None;
+            tab.fail(crate::strings::CANCELLED.into());
+            cx.notify();
+            return;
+        }
         if matches!(cmd, Cancel)
             && !self.details
             && self.editor.as_ref().is_none_or(|e| e.mode == Edit::Filter)
@@ -310,10 +339,10 @@ impl Workspace {
 
     fn enter(&mut self) {
         let tab = self.browser.current_mut();
-        if let Some(entry) = tab.selected {
+        if let Some(entry) = tab.selected.as_ref() {
             if entry.folder() {
                 let mut loc = tab.loc.clone();
-                loc.prefix.push_str(entry.name);
+                loc.prefix.push_str(&entry.name);
                 tab.navigate(loc);
             } else {
                 self.inspector = true;
@@ -412,6 +441,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.load_visible(cx);
         self.colors = Palette::new(cx.theme().is_dark());
         let p = self.colors;
         let width = f32::from(window.viewport_size().width);
@@ -462,6 +492,19 @@ impl Render for Workspace {
                     )
                     .child(self.footer(cx)),
             )
+            .when_some(self.notice.clone(), |el, error| {
+                el.child(
+                    row()
+                        .absolute()
+                        .bottom(px(40.))
+                        .left(px(18.))
+                        .p(px(9.))
+                        .rounded(px(6.))
+                        .bg(p.paper)
+                        .shadow_md()
+                        .child(label(error)),
+                )
+            })
             .when_some(self.editor.as_ref().filter(|e| e.mode.modal()), |el, e| {
                 el.child(self.dialog(e, cx))
             })

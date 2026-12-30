@@ -29,7 +29,6 @@ pub const COPY_URI: &str = "Copy URI";
 pub const CURRENT_LOCATION: &str = "Current location";
 pub const CUSTOM: &str = "Custom";
 pub const DEMO_DATA: &str = "Demo data";
-pub const DEMO_ONLY: &str = "Demo only";
 pub const DENIED_TITLE: &str = "Access denied · 403";
 pub const DISCOVERY_DISABLED: &str = "Automatic discovery is off";
 pub const DISCOVERY_HINT: &str = "Manually added buckets stay visible.";
@@ -73,7 +72,6 @@ pub const NEW_TAB: &str = "New tab  ⌘T";
 pub const NO_BUCKETS_FOUND: &str = "No buckets found";
 pub const NO_MATCHES: &str = "No matches";
 pub const OBJECT_DETAILS: &str = "Object details";
-pub const OFFLINE_HINT: &str = "Offline preview. Changes last until you quit.";
 pub const OPEN: &str = "Open";
 pub const OPEN_WITH_TOS_DEV: &str = "Open with TOS Dev";
 pub const PATH_HINT: &str = "Bucket / Prefix";
@@ -112,3 +110,14 @@ pub fn selection(count: usize, selected: bool) -> String {
     let suffix = if selected { "   ·   1 selected" } else { "" };
     format!("{count} {noun}{suffix}")
 }
+
+pub const SESSION_TOKEN: &str = "Session token (optional)";
+pub const KEEP_CREDENTIALS: &str = "Leave all key fields blank to keep the current credentials.";
+pub const KEYCHAIN_HINT: &str = "Credentials are stored in macOS Keychain.";
+pub const STATE_UNAVAILABLE: &str = "Account storage is unavailable.";
+pub const SAVING: &str = "Saving…";
+pub const LOADING: &str = "Loading…  Cancel  Esc";
+pub const CANCELLED: &str = "Listing cancelled";
+pub const SAMPLE_ACCOUNTS: &str = "Sample accounts";
+
+pub const START_PREFIX: &str = "Starting prefix (optional)";

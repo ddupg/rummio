@@ -10,6 +10,12 @@ use ui::Workspace;
 gpui_kit::actions!(rummio, [Quit]);
 
 fn main() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("create storage runtime");
+    let _guard = runtime.enter();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {

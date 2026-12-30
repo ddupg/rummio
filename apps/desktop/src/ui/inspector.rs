@@ -30,11 +30,12 @@ impl Workspace {
             );
         let kind = tab
             .selected
+            .as_ref()
             .map(|entry| entry.kind())
             .unwrap_or(crate::strings::FOLDER);
-        let name = tab.selected.map(|e| e.name).unwrap_or("");
+        let name = tab.selected.as_ref().map(|e| e.name.as_ref()).unwrap_or("");
         let key = format!("{}{}", loc.prefix, name);
-        let info = match tab.selected {
+        let info = match tab.selected.as_ref() {
             None => crate::strings::CURRENT_LOCATION.to_string(),
             Some(e) if e.folder() => if kind == "Lance" {
                 crate::strings::LANCE_DIRECTORY
@@ -112,7 +113,7 @@ impl Workspace {
                                     )),
                             )
                             .when_else(
-                                tab.selected.is_some_and(|e| e.folder()),
+                                tab.selected.as_ref().is_some_and(|e| e.folder()),
                                 |el| {
                                     let mut target = loc.clone();
                                     target.prefix.push_str(name);
@@ -137,15 +138,18 @@ impl Workspace {
                             ),
                     ),
             )
-            .when_some(tab.selected.filter(|e| !e.folder()), |el, entry| {
-                el.child(section(crate::strings::OBJECT_DETAILS))
-                    .child(field(crate::strings::SIZE, entry.size.into()))
-                    .child(field(
-                        crate::strings::STORAGE_CLASS,
-                        entry.storage(loc.account).into(),
-                    ))
-                    .child(field(crate::strings::MODIFIED, entry.modified.into()))
-            })
+            .when_some(
+                tab.selected.as_ref().filter(|e| !e.folder()),
+                |el, entry| {
+                    el.child(section(crate::strings::OBJECT_DETAILS))
+                        .child(field(crate::strings::SIZE, entry.size.to_string()))
+                        .child(field(
+                            crate::strings::STORAGE_CLASS,
+                            entry.storage(loc.account).into(),
+                        ))
+                        .child(field(crate::strings::MODIFIED, entry.modified.to_string()))
+                },
+            )
             .child(section(crate::strings::LOCATION))
             .child(
                 row()
@@ -189,7 +193,7 @@ impl Workspace {
                     } else {
                         loc.prefix.clone()
                     })
-                    .child(name),
+                    .child(name.to_owned()),
             );
         panel.child(
             div()
@@ -209,6 +213,26 @@ impl Workspace {
         } else {
             crate::strings::selection(tab.rows.len(), tab.selected.is_some())
         };
+        if self.browser.account(tab.loc.account).binding.is_some() {
+            return col().child(
+                row()
+                    .px(px(18.))
+                    .h(px(34.))
+                    .justify_between()
+                    .bg(p.wash)
+                    .text_color(p.text)
+                    .text_size(px(12.))
+                    .child(count)
+                    .when(tab.request.is_some(), |el| {
+                        el.child(
+                            label(crate::strings::LOADING)
+                                .id("stop-load")
+                                .cursor_pointer()
+                                .on_click(Self::click(Command::Cancel, cx)),
+                        )
+                    }),
+            );
+        }
         let (bytes, latency, status) = if denied {
             ("320 B", "41 ms", "403")
         } else if tab.loc.account == AccountId::ARCHIVE {

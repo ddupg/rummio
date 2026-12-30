@@ -1,0 +1,319 @@
+use super::*;
+use crate::{
+    browser::CloudAccount,
+    regions::{Bucket, RegionConfig},
+    strings,
+};
+use rummio_core::{Account, Client, Credentials, Source, State};
+
+impl CloudAccount {
+    fn record(&self) -> Account {
+        let mut account = Account::new(self.name.clone(), self.provider);
+        if let Some((id, revision)) = &self.binding {
+            account.id = id.clone();
+            account.revision = *revision;
+        }
+        account.regions = self
+            .regions
+            .iter()
+            .map(|r| rummio_core::Region {
+                code: r.region.code.into(),
+                enabled: r.enabled,
+                network: r.network,
+                custom_endpoint: r.custom_endpoint.clone(),
+                discover: r.discover,
+            })
+            .collect();
+        account.buckets = self
+            .buckets
+            .iter()
+            .map(|b| rummio_core::Bucket {
+                name: b.name.clone(),
+                region: b.region.code.into(),
+                manual: b.manual,
+            })
+            .collect();
+        account
+    }
+
+    fn from_record(a: Account) -> Result<Self, String> {
+        let lookup = |code: &str| {
+            a.provider
+                .regions()
+                .iter()
+                .copied()
+                .find(|r| r.code == code)
+                .ok_or_else(|| format!("{} {code}", strings::UNKNOWN_REGION))
+        };
+        let regions = a
+            .regions
+            .into_iter()
+            .map(|r| {
+                Ok(RegionConfig {
+                    region: lookup(&r.code)?,
+                    enabled: r.enabled,
+                    network: r.network,
+                    custom_endpoint: r.custom_endpoint,
+                    discover: r.discover,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        let buckets = a
+            .buckets
+            .into_iter()
+            .map(|b| {
+                Ok(Bucket {
+                    name: b.name,
+                    region: lookup(&b.region)?,
+                    manual: b.manual,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Self {
+            binding: Some((a.id, a.revision)),
+            provider: a.provider,
+            name: a.name,
+            regions,
+            buckets,
+            list_denied: false,
+        })
+    }
+}
+
+impl Workspace {
+    pub(super) fn initialize(cx: &mut Context<Self>) {
+        let init = tokio::task::spawn_blocking(State::local);
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                let state = init.await.map_err(|_| rummio_core::Error::Stopped)??;
+                let client = Client::new(state);
+                let accounts = client.accounts().await?;
+                Ok::<_, rummio_core::Error>((client, accounts))
+            }
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok((client, accounts)) => {
+                        this.cloud = Some(client);
+                        for account in accounts {
+                            match CloudAccount::from_record(account) {
+                                Ok(a) => this.browser.accounts.push(a),
+                                Err(e) => this.notice = Some(e),
+                            }
+                        }
+                        if this.browser.accounts.len() > 3
+                            && this.browser.tabs.len() == 3
+                            && this.browser.active == 0
+                            && this.browser.current().back.is_empty()
+                            && this.editor.is_none()
+                        {
+                            this.collapsed.extend([
+                                AccountId::DEV,
+                                AccountId::PRODUCTION,
+                                AccountId::ARCHIVE,
+                            ]);
+                            if let Some(loc) =
+                                this.browser.accounts.iter().enumerate().skip(3).find_map(
+                                    |(i, a)| {
+                                        a.regions.iter().find_map(|r| {
+                                            a.visible_buckets(r)
+                                                .next()
+                                                .map(|b| Location::new(AccountId(i), &b.name, ""))
+                                        })
+                                    },
+                                )
+                            {
+                                this.browser.add(loc);
+                                this.browser.tabs.drain(..3);
+                                this.browser.active = 0;
+                                this.browser.pair = None;
+                            }
+                        }
+                    }
+                    Err(error) => this.notice = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn save_form(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let editor = self.editor.as_ref().unwrap();
+        let value = editor.field.read(cx).value();
+        let mut draft = self.browser.draft();
+        let mut open = None;
+        let id = match editor.mode {
+            Edit::Account(existing, provider) => {
+                draft.save_account(existing, provider, &value, &editor.regions)?
+            }
+            Edit::Network(id, region) => {
+                draft.save_network(id, region, editor.network, &value, editor.discover)?;
+                id
+            }
+            Edit::Bucket(id, region) => {
+                draft.add_bucket(id, region, &value)?;
+                let mut loc = draft.current().loc.clone();
+                if let Some(field) = &editor.prefix {
+                    loc.prefix = field.read(cx).value().to_string();
+                    if !loc.prefix.is_empty() && !loc.prefix.ends_with('/') {
+                        loc.prefix.push('/');
+                    }
+                }
+                open = Some(loc);
+                id
+            }
+            _ => unreachable!(),
+        };
+        let current = draft.accounts.remove(id.0);
+        if id.0 <= AccountId::ARCHIVE.0 {
+            self.saved(id, current, open, window, cx);
+            return Ok(());
+        }
+        let client = self.cloud.clone().ok_or(strings::STATE_UNAVAILABLE)?;
+        let credentials = if let Some(inputs) = &editor.secrets {
+            let [ak, sk, token] = inputs.each_ref().map(|e| e.read(cx).value().to_string());
+            if current.binding.is_some() && ak.is_empty() && sk.is_empty() && token.is_empty() {
+                None
+            } else {
+                Some(Credentials::new(ak, sk, token).map_err(|e| e.to_string())?)
+            }
+        } else {
+            None
+        };
+        self.saving = true;
+        let record = current.record();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = client
+                .save(record, credentials)
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(CloudAccount::from_record);
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.saving = false;
+                    match result {
+                        Ok(account) => this.saved(id, account, open, window, cx),
+                        Err(error) => {
+                            if let Some(editor) = &mut this.editor {
+                                editor.error = Some(error);
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+        Ok(())
+    }
+
+    fn saved(
+        &mut self,
+        id: AccountId,
+        current: CloudAccount,
+        open: Option<Location>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar = true;
+        self.collapsed.remove(&id);
+        if id.0 == self.browser.accounts.len() {
+            self.browser.accounts.push(current);
+            self.tree_scroll.scroll_to_bottom();
+        } else {
+            let live = current.binding.is_some();
+            self.browser.accounts[id.0] = current;
+            if live {
+                for tab in &mut self.browser.tabs {
+                    if tab.loc.account == id {
+                        tab.refresh();
+                    }
+                }
+            }
+        }
+        if let Some(loc) = open {
+            if let Some(region) = self.browser.region(&loc) {
+                self.folded_regions.remove(&(id, region));
+            }
+            self.browser.open(loc);
+        }
+        self.editor = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn load_visible(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.cloud.clone() else {
+            return;
+        };
+        let active = self.browser.active;
+        let pair = self.browser.pair;
+        for (i, tab) in self.browser.tabs.iter_mut().enumerate() {
+            if !(i == active || pair.is_some_and(|p| p.contains(&i)))
+                || tab.listing != Listing::Pending
+                || tab.request.is_some()
+            {
+                continue;
+            }
+            let account = &self.browser.accounts[tab.loc.account.0];
+            let Some((id, revision)) = &account.binding else {
+                continue;
+            };
+            let source = Source {
+                account: id.clone(),
+                revision: *revision,
+                bucket: tab.loc.bucket.clone(),
+            };
+            let mut pages = client.browse(source, tab.loc.prefix.clone());
+            self.next_request += 1;
+            let request = self.next_request;
+            tab.request = Some(request);
+            tab.loader = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    let next = pages.next().await;
+                    let stop = this
+                        .update(cx, |this, cx| {
+                            let Some(tab) = this
+                                .browser
+                                .tabs
+                                .iter_mut()
+                                .find(|tab| tab.request == Some(request))
+                            else {
+                                return true;
+                            };
+                            let done = match next {
+                                Some(Ok(rows)) => {
+                                    tab.append(rows);
+                                    false
+                                }
+                                Some(Err(error)) => {
+                                    tab.fail(error.to_string());
+                                    true
+                                }
+                                None => {
+                                    if tab.listing == Listing::Pending {
+                                        tab.listing = Listing::Objects(vec![]);
+                                    }
+                                    true
+                                }
+                            };
+                            if done {
+                                tab.request = None;
+                            }
+                            cx.notify();
+                            done
+                        })
+                        .unwrap_or(true);
+                    if stop {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+}
