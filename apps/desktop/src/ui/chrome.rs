@@ -248,6 +248,13 @@ impl Workspace {
                 .child(icon("table-2", 16., p.blue))
                 .child(crate::strings::TABLES),
         );
+        tree = tree.child(
+            item()
+                .id("agent-access")
+                .child(icon("key-round", 16., p.blue))
+                .child(crate::strings::AGENT_ACCESS)
+                .on_click(Self::click(Command::Agents, cx)),
+        );
         col()
             .w(px(width))
             .flex_none()
