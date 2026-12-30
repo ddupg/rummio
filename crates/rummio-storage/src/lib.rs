@@ -1,7 +1,9 @@
 //! Read-only object storage. Credentials are always supplied by the caller.
 mod discovery;
+mod meter;
 pub use discovery::{RemoteBucket, discover};
 use futures_util::TryStreamExt;
+pub use meter::{Meter, Usage};
 use opendal::{ErrorKind, Lister, Operator, services};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -98,6 +100,7 @@ fn http_client() -> Result<reqwest::Client, Error> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .https_only(true)
+        .retry(reqwest::retry::never())
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(30))
         .build()
@@ -135,9 +138,20 @@ pub fn check_key(key: &str) -> Result<(), Error> {
 }
 
 #[derive(Clone)]
-pub struct Store(Operator);
+pub struct Store(Operator, Meter);
 
 impl Store {
+    pub fn measured(&self, meter: Meter) -> Self {
+        let context = self.0.context().clone();
+        let transport = meter.wrap(context.http_transport().clone());
+        Self(
+            self.0
+                .clone()
+                .with_context(context.with_http_transport(transport)),
+            meter,
+        )
+    }
+
     pub fn open(target: &Target, credentials: &Credentials) -> Result<Self, Error> {
         credentials.validate()?;
         let endpoint = https_endpoint(&target.endpoint)?;
@@ -185,6 +199,7 @@ impl Store {
                 opendal::OperationContext::new()
                     .with_http_transport(opendal::HttpTransporter::new(transport)),
             ),
+            Meter::default(),
         ))
     }
 
@@ -193,6 +208,7 @@ impl Store {
         if key.is_empty() || key.ends_with('/') {
             return Err(Error::LossyKey);
         }
+        self.1.update(|u| u.logical_stats += 1);
         let meta = self.0.stat(key).await?;
         Ok(Properties {
             size: meta.content_length(),
@@ -208,6 +224,7 @@ impl Store {
         if !prefix.is_empty() && !prefix.ends_with('/') {
             return Err(Error::LossyKey);
         }
+        self.1.update(|u| u.logical_lists += 1);
         let lister = self
             .0
             .lister_with(prefix)
@@ -262,7 +279,8 @@ impl Pages {
                 .strip_prefix(&self.prefix)
                 .ok_or(Error::UnexpectedPath)?;
             let meta = entry.metadata();
-            if name.is_empty()
+            if name.len() > 1024
+                || name.is_empty()
                 || name.trim_end_matches('/').contains('/')
                 || meta.is_dir() != name.ends_with('/')
             {
@@ -318,7 +336,7 @@ mod tests {
         for key in ["data/a", "data/b", "data/子目录/x", "other/ignored"] {
             op.write(key, "example").await.unwrap();
         }
-        let mut pages = Store(op).list("data/").await.unwrap();
+        let mut pages = Store(op, Meter::default()).list("data/").await.unwrap();
         let mut names = Vec::new();
         while !pages.finished() {
             let page = pages.next(2).await.unwrap();
@@ -407,7 +425,7 @@ mod providers {
             pages: Mutex::new(pages.into()),
         };
         let ctx = OperationContext::new().with_http_transport(HttpTransporter::new(transport));
-        (Store(op.with_context(ctx)), requests)
+        (Store(op.with_context(ctx), Meter::default()), requests)
     }
 
     #[tokio::test]
@@ -417,6 +435,8 @@ mod providers {
             (Provider::S3, S3_ONE, S3_TWO),
         ] {
             let (store, requests) = scripted(provider, vec![(200, first), (200, second)]);
+            let meter = Meter::default();
+            let store = store.measured(meter.clone());
             let mut pages = store.list("data/").await.unwrap();
             let dirs = pages.next(1).await.unwrap();
             assert_eq!(dirs[0].name, "dir/");
@@ -428,6 +448,11 @@ mod providers {
             let requests = requests.lock().unwrap();
             assert_eq!(requests.len(), 2);
             assert!(requests[1].contains("continuation-token=second"));
+            let usage = meter.usage();
+            assert_eq!(usage.logical_lists, 1);
+            assert_eq!(usage.lists, 2);
+            assert_eq!(usage.bytes, (first.len() + second.len()) as u64);
+            assert_eq!((usage.heads, usage.gets), (0, 0));
         }
     }
 
@@ -494,3 +519,6 @@ mod providers {
         }
     }
 }
+
+#[cfg(test)]
+mod large_directory;

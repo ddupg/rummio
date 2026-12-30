@@ -13,3 +13,6 @@ path = "src/main.rs"
 gpui-kit = { version = "1.2", default-features = false, features = ["gpui-pre", "component", "assets"] }
 rummio-core.workspace = true
 tokio.workspace = true
+
+[features]
+measure = []

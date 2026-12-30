@@ -143,6 +143,7 @@ pub enum Column {
     Modified,
 }
 
+pub const WINDOW_ROWS: usize = 8192;
 pub struct Tab {
     pub loc: Location,
     pub back: Vec<Location>,
@@ -153,6 +154,10 @@ pub struct Tab {
     pub rows: Vec<Arc<Entry>>,
     pub request: Option<u64>,
     pub loader: Option<gpui_kit::Task<()>>,
+    pub io: rummio_core::Meter,
+    pub start: usize,
+    pub resume: Option<tokio::sync::oneshot::Sender<()>>,
+    pub last_visible: u64,
     pub selected: Option<Arc<Entry>>,
     pub scroll: UniformListScrollHandle,
 }
@@ -168,6 +173,10 @@ impl Tab {
             rows: vec![],
             request: None,
             loader: None,
+            io: Default::default(),
+            start: 0,
+            resume: None,
+            last_visible: 0,
             selected: None,
             filter: String::new(),
             scroll: UniformListScrollHandle::new(),
@@ -242,7 +251,25 @@ impl Tab {
         }
     }
 
+    pub fn advance(&mut self) {
+        let Some(signal) = self.resume.take() else {
+            return;
+        };
+        self.clear_page();
+        let _ = signal.send(());
+    }
+    pub fn clear_page(&mut self) {
+        if let Listing::Objects(entries) = &self.listing {
+            self.start += entries.len();
+        }
+        self.selected = None;
+        self.rows.clear();
+        self.listing = Listing::Pending;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
     pub fn fail(&mut self, error: String) {
+        self.resume = None;
         self.selected = None;
         self.request = None;
         self.listing = Listing::Failed(error);
@@ -251,6 +278,9 @@ impl Tab {
 
     pub fn refresh(&mut self) {
         self.loader = None;
+        self.resume = None;
+        self.io = Default::default();
+        self.start = 0;
         self.request = None;
         self.listing = sample::list(&self.loc);
         self.filter(self.filter.clone());
@@ -600,6 +630,36 @@ mod tests {
         b.add_bucket(id, BEIJING, "robotics-lab").unwrap();
         let dev = b.account(id);
         assert_eq!(dev.visible_buckets(dev.config(BEIJING).unwrap()).count(), 1);
+    }
+
+    #[test]
+    fn page_handoff_releases_rows_and_cancels_waiters_on_refresh() {
+        let mut tab = Tab::new(Location::new(AccountId(7), "example", ""));
+        let rows = (0..WINDOW_ROWS)
+            .map(|i| rummio_core::Object {
+                name: i.to_string(),
+                size: Some(7),
+                modified: None,
+                etag: None,
+            })
+            .collect();
+        tab.append(rows);
+        tab.step(1);
+        let first = Arc::downgrade(&tab.rows[0]);
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        tab.resume = Some(tx);
+        tab.advance();
+        rx.try_recv().unwrap();
+        assert_eq!(tab.start, WINDOW_ROWS);
+        assert!(first.upgrade().is_none());
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        tab.resume = Some(tx);
+        tab.refresh();
+        assert_eq!(tab.start, 0);
+        assert_eq!(
+            rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
     }
 
     #[test]
