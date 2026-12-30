@@ -91,6 +91,54 @@ fn launch_and_revoke_across_processes() {
         json!({"name":"object_properties","arguments":{"key":"allowed/a","bucket":"other"}}),
     );
     assert!(bad.get("error").is_some() || bad["result"]["isError"] == true);
+    let tables = json!({"name":"list_tables","arguments":{}});
+    assert_eq!(
+        rpc(7, "tools/call", tables.clone())["result"]["isError"],
+        true
+    );
+    db.execute("INSERT INTO preview_grants VALUES ('g')", [])
+        .unwrap();
+    db.execute("INSERT INTO namespaces VALUES(1,NULL,'local')", [])
+        .unwrap();
+    db.execute(
+        "INSERT INTO tables VALUES(1,1,'visible','Lance',?1,'test-bucket','allowed/t.lance/')",
+        [id],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO tables VALUES(2,1,'hidden','Lance',?1,'test-bucket','other/t.lance/')",
+        [id],
+    )
+    .unwrap();
+    let listed = rpc(8, "tools/call", tables);
+    let text = listed["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("visible") && !text.contains("hidden"));
+    let describe = |name: &str| json!({"name":"describe_table","arguments":{"namespace":["local"],"name":name}});
+    assert_eq!(
+        rpc(9, "tools/call", describe("hidden"))["result"]["isError"],
+        true
+    );
+    assert!(
+        rpc(10, "tools/call", describe("visible"))["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("t.lance/")
+    );
+    #[cfg(feature = "parquet")]
+    {
+        for tool in ["sample_table", "table_schema", "preview_file"] {
+            assert!(
+                tools["result"]["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["name"] == tool)
+            );
+        }
+        let file =
+            json!({"name":"preview_file","arguments":{"key":"outside/file.parquet","page":{}}});
+        assert_eq!(rpc(11, "tools/call", file)["result"]["isError"], true);
+    }
     db.execute("DELETE FROM grants", []).unwrap();
     let revoked = rpc(6, "tools/call", request);
     assert_eq!(revoked["result"]["isError"], true);

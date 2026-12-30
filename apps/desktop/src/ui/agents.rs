@@ -20,6 +20,20 @@ impl Workspace {
                 .child(label(strings::AGENT_NAME))
                 .child(Input::new(&editor.field))
                 .child(
+                    row()
+                        .id("preview-access")
+                        .cursor_pointer()
+                        .gap(px(8.))
+                        .child(self.checkbox(editor.preview_access))
+                        .child(label("Allow file previews and registered tables"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(e) = &mut this.editor {
+                                e.preview_access = !e.preview_access;
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(
                     div()
                         .text_size(px(12.))
                         .text_color(p.quiet)
@@ -31,7 +45,15 @@ impl Workspace {
         for grant in &self.grants {
             let id = grant.id.clone();
             let label_text = if grant.active {
-                grant.name.clone()
+                format!(
+                    "{} · {}",
+                    grant.name,
+                    if grant.preview {
+                        "Preview"
+                    } else {
+                        "Metadata only"
+                    }
+                )
             } else {
                 format!("{} · {}", grant.name, strings::GRANT_EXPIRED)
             };
@@ -148,9 +170,10 @@ impl Workspace {
             revision,
             bucket: loc.bucket,
         };
+        let preview = self.editor.as_ref().is_some_and(|e| e.preview_access);
         self.saving = true;
         cx.spawn_in(window,async move|this,cx|{
-            let result=client.grant(source,loc.prefix,name).await;
+            let result=if preview{client.grant_with_preview(source,loc.prefix,name).await}else{client.grant(source,loc.prefix,name).await};
             let _=cx.update(|window,cx|{
                 let _=this.update(cx,|this,cx|{
                     this.saving=false;

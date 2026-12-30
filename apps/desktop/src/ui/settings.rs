@@ -307,6 +307,7 @@ impl Workspace {
     pub(super) fn dialog(&self, editor: &Editor, cx: &Context<Self>) -> Div {
         let p = self.colors;
         let (title, button, body) = match editor.mode {
+            Edit::Catalog(form) => self.catalog_form(form, editor, cx),
             Edit::Agents => (
                 crate::strings::AGENT_ACCESS,
                 crate::strings::COPY_LAUNCHER,

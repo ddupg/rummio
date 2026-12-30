@@ -1,4 +1,5 @@
 mod agents;
+mod catalog;
 mod chrome;
 mod cloud;
 #[cfg(feature = "measure")]
@@ -32,6 +33,7 @@ enum Edit {
     Path,
     Filter,
     Agents,
+    Catalog(catalog::Form),
     Account(Option<AccountId>, Provider),
     Bucket(AccountId, Region),
     Network(AccountId, Region),
@@ -50,6 +52,7 @@ struct Editor {
     network: Network,
     discover: bool,
     error: Option<String>,
+    preview_access: bool,
     secrets: Option<[Entity<InputState>; 3]>,
     prefix: Option<Entity<InputState>>,
     _events: Subscription,
@@ -68,6 +71,8 @@ pub struct Workspace {
     details: bool,
     cloud: Option<rummio_core::Client>,
     saving: bool,
+    catalog: Vec<rummio_core::catalog::Entry>,
+    closed_groups: HashSet<rummio_core::catalog::Node>,
     grants: Vec<rummio_core::agent::Grant>,
     notice: Option<String>,
     next_request: u64,
@@ -85,6 +90,8 @@ enum Command {
     New,
     AddAccount,
     Agents,
+    Catalog(catalog::Form),
+    OpenTable(rummio_core::catalog::Node),
     ManageAccount(AccountId),
     Discover(AccountId),
     Properties,
@@ -141,6 +148,8 @@ impl Workspace {
             cloud: None,
             saving: false,
             grants: vec![],
+            catalog: vec![],
+            closed_groups: HashSet::new(),
             notice: None,
             next_request: 0,
             discovery: Default::default(),
@@ -157,6 +166,7 @@ impl Workspace {
         let mut network = Network::Public;
         let mut discover = true;
         let (value, hint) = match mode {
+            Edit::Catalog(form) => (self.catalog_value(form), "group/name"),
             Edit::Agents => (String::new(), crate::strings::AGENT_NAME),
             Edit::Filter => (tab.filter.clone(), crate::strings::FILTER_THIS_FOLDER),
             Edit::Path => (self.browser.uri(&tab.loc), crate::strings::PATH_HINT),
@@ -232,6 +242,7 @@ impl Workspace {
             _ => None,
         };
         self.editor = Some(Editor {
+            preview_access: false,
             secrets,
             prefix: matches!(mode, Edit::Bucket(..)).then(|| {
                 cx.new(|cx| InputState::new(window, cx).placeholder("datasets/training/"))
@@ -255,6 +266,7 @@ impl Workspace {
         };
         let result = match editor.mode {
             Edit::Filter => Ok(()),
+            Edit::Catalog(form) => self.save_catalog(form, window, cx),
             Edit::Agents => self.create_grant(window, cx),
             Edit::Path => self
                 .browser
@@ -318,6 +330,8 @@ impl Workspace {
                 }
             }
             New => browser.add(browser.current().loc.clone()),
+            Catalog(form) => self.edit(Edit::Catalog(form), window, cx),
+            OpenTable(id) => self.open_table(id, cx),
             Agents => {
                 self.edit(Edit::Agents, window, cx);
                 self.load_grants(cx);

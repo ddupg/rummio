@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS grants (
     bucket TEXT NOT NULL, prefix TEXT NOT NULL, day INTEGER NOT NULL DEFAULT 0,
     calls INTEGER NOT NULL DEFAULT 0, reserved INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS preview_grants(
+    grant_id TEXT PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS leases (
     id TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
     expires INTEGER NOT NULL
@@ -33,6 +36,7 @@ pub struct Grant {
     pub bucket: String,
     pub prefix: String,
     pub active: bool,
+    pub preview: bool,
 }
 
 impl Grant {
@@ -44,6 +48,7 @@ impl Grant {
             bucket: row.get(3)?,
             prefix: row.get(4)?,
             active: row.get(5)?,
+            preview: row.get(8)?,
         })
     }
     fn check(&self, path: &str) -> Result<(), Error> {
@@ -58,7 +63,7 @@ impl Grant {
     }
 }
 const SELECT: &str =
-    "SELECT g.id,g.name,a.name,g.bucket,g.prefix,g.revision=a.revision,g.account,g.revision
+    "SELECT g.id,g.name,a.name,g.bucket,g.prefix,g.revision=a.revision,g.account,g.revision,EXISTS(SELECT 1 FROM preview_grants p WHERE p.grant_id=g.id)
     FROM grants g JOIN accounts a ON a.id=g.account";
 fn digest(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
@@ -70,6 +75,7 @@ impl State {
         source: Source,
         prefix: String,
         name: String,
+        preview: bool,
     ) -> Result<(Grant, String), Error> {
         let (account, _) = self.resolve(&source)?;
         account.target(&source.bucket)?;
@@ -89,8 +95,18 @@ impl State {
             bucket: source.bucket,
             prefix,
             active: true,
+            preview,
         };
-        self.db()?.execute("INSERT INTO grants(id,digest,name,account,revision,bucket,prefix) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![grant.id,digest(&token),grant.name,source.account,source.revision,grant.bucket,grant.prefix])?;
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        tx.execute("INSERT INTO grants(id,digest,name,account,revision,bucket,prefix) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![grant.id,digest(&token),grant.name,source.account,source.revision,grant.bucket,grant.prefix])?;
+        if preview {
+            tx.execute(
+                "INSERT INTO preview_grants(grant_id) VALUES(?1)",
+                [&grant.id],
+            )?;
+        }
+        tx.commit()?;
         Ok((grant, token))
     }
     fn grants(&self) -> Result<Vec<Grant>, Error> {
@@ -200,7 +216,16 @@ impl Client {
         name: String,
     ) -> Result<(Grant, String), Error> {
         let state = self.state.clone();
-        local(move || state.issue(source, prefix, name)).await
+        local(move || state.issue(source, prefix, name, false)).await
+    }
+    pub async fn grant_with_preview(
+        &self,
+        source: Source,
+        prefix: String,
+        name: String,
+    ) -> Result<(Grant, String), Error> {
+        let state = self.state.clone();
+        local(move || state.issue(source, prefix, name, true)).await
     }
     pub async fn grants(&self) -> Result<Vec<Grant>, Error> {
         let state = self.state.clone();
@@ -244,6 +269,88 @@ pub struct Agent {
     cursor: Arc<Mutex<Option<Cursor>>>,
 }
 impl Agent {
+    pub async fn tables(&self) -> Result<Vec<crate::catalog::Table>, Error> {
+        let state = self.client.state.clone();
+        let hash = self.hash.clone();
+        let tables = local(move || {
+            let (grant, source) = state.authorize(&hash)?;
+            if !grant.preview {
+                return Err(Error::Forbidden);
+            }
+            Ok(state
+                .catalog()?
+                .into_iter()
+                .filter_map(|e| e.table)
+                .filter(|table| {
+                    table.source == source
+                        && table.root().is_ok_and(|root| grant.check(root).is_ok())
+                        && grant.check(&table.location).is_ok()
+                })
+                .collect())
+        })
+        .await?;
+        self.location().await?;
+        Ok(tables)
+    }
+    pub async fn table(
+        &self,
+        namespace: &[String],
+        name: &str,
+    ) -> Result<crate::catalog::Table, Error> {
+        self.tables()
+            .await?
+            .into_iter()
+            .find(|t| t.namespace == namespace && t.name == name)
+            .ok_or(Error::Forbidden)
+    }
+    #[cfg(feature = "parquet")]
+    pub async fn preview_file(
+        &self,
+        key: String,
+        request: crate::preview::Request,
+    ) -> Result<crate::preview::Preview, Error> {
+        if key.ends_with('/') || key.ends_with("metadata.json") {
+            return Err(Error::Forbidden);
+        }
+        self.read_preview(key, request, None).await
+    }
+    #[cfg(feature = "parquet")]
+    pub async fn sample(
+        &self,
+        namespace: &[String],
+        name: &str,
+        request: crate::preview::Request,
+    ) -> Result<crate::preview::Preview, Error> {
+        let table = self.table(namespace, name).await?;
+        self.read_preview(table.location, request, Some(table.source))
+            .await
+    }
+    #[cfg(feature = "parquet")]
+    async fn read_preview(
+        &self,
+        key: String,
+        request: crate::preview::Request,
+        source: Option<Source>,
+    ) -> Result<crate::preview::Preview, Error> {
+        let lease = self.lease(key.clone()).await?;
+        if !lease.grant.preview || source.as_ref().is_some_and(|s| s != &lease.source) {
+            return Err(Error::Forbidden);
+        }
+        #[cfg(feature = "iceberg")]
+        if key.ends_with("metadata.json") {
+            lease.grant.check(&crate::preview::table_root(&key)?)?;
+        }
+        let out = self
+            .client
+            .preview(lease.source.clone(), &key, request, lease.meter.clone())
+            .await;
+        self.location().await?;
+        if lease.meter.usage().bytes > READ_LIMIT {
+            return Err(Error::Budget);
+        }
+        out
+    }
+
     pub async fn location(&self) -> Result<Grant, Error> {
         let state = self.client.state.clone();
         let hash = self.hash.clone();

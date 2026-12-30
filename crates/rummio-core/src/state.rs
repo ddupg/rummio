@@ -66,6 +66,7 @@ impl State {
              );",
         )?;
         state.db()?.execute_batch(super::agent::SCHEMA)?;
+        state.db()?.execute_batch(super::catalog::SCHEMA)?;
         Ok(state)
     }
 
@@ -448,6 +449,94 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn catalog_preserves_bindings_and_rejects_cycles_and_conflicts() {
+        use crate::{
+            Client,
+            catalog::{Change::*, Node},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(FakeVault::default());
+        let open = || State::open(dir.path().join("db"), vault.clone()).unwrap();
+        let state = open();
+        let account_a = state.save(account("alpha"), Some(example())).unwrap();
+        let account_b = state.save(account("beta"), Some(example())).unwrap();
+        let src = source_for(&account_a);
+        let path = |s: &str| s.split('/').map(str::to_owned).collect::<Vec<_>>();
+        state.change(Group(path("team"))).unwrap();
+        let group = state.catalog().unwrap()[0].id;
+        assert!(matches!(group, Node::Group(_)));
+        state.change(Group(path("team/train"))).unwrap();
+        assert!(matches!(
+            state.change(Group(path("team"))),
+            Err(Error::CatalogConflict)
+        ));
+        assert!(matches!(
+            state.change(Move(group, path("team/train/loop"))),
+            Err(Error::CatalogCycle)
+        ));
+        assert!(matches!(
+            state.change(Remove(group)),
+            Err(Error::CatalogOccupied)
+        ));
+        let add =
+            |s: &str, source: Source, k: &str| state.change(Register(path(s), source, k.into()));
+        add("team/train/a", src.clone(), "owned/a.lance/").unwrap();
+        assert!(matches!(
+            state.change(Group(path("team/train/a"))),
+            Err(Error::CatalogConflict)
+        ));
+        add("team/train/b", source_for(&account_b), "owned/a.lance/").unwrap();
+        add(
+            "team/train/shared",
+            src.clone(),
+            "owned/metadata/1.metadata.json",
+        )
+        .unwrap();
+        add("team/train/out", src.clone(), "owned2/a.lance/").unwrap();
+        let table = state
+            .catalog()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.path == path("team/train/a"))
+            .unwrap()
+            .id;
+        state.change(Move(table, path("team/renamed"))).unwrap();
+        state.change(Move(group, path("project"))).unwrap();
+        drop(state);
+        let client = Client::new(open());
+        let (_, token) = client
+            .grant_with_preview(src.clone(), "owned/".into(), "reader".into())
+            .await
+            .unwrap();
+        let agent = client.agent(&token);
+        let tables = agent.tables().await.unwrap();
+        assert_eq!(tables.len(), 2);
+        let first = tables.iter().find(|t| t.name == "renamed").unwrap();
+        assert_eq!(first.namespace, path("project"));
+        assert_eq!(first.source, src);
+        assert!(first.tracking);
+        assert!(!tables.iter().find(|t| t.name == "shared").unwrap().tracking);
+        let (_, token) = client
+            .grant(src.clone(), "owned/".into(), "list".into())
+            .await
+            .unwrap();
+        assert!(matches!(
+            client.agent(&token).tables().await,
+            Err(Error::Forbidden)
+        ));
+        let (_, token) = client
+            .grant_with_preview(src, "owned/metadata/".into(), "narrow".into())
+            .await
+            .unwrap();
+        assert!(client.agent(&token).tables().await.unwrap().is_empty());
+        client.change_catalog(Remove(table)).await.unwrap();
+        assert_eq!(agent.tables().await.unwrap().len(), 1);
+        assert!(matches!(
+            agent.table(&path("project"), "renamed").await,
+            Err(Error::Forbidden)
+        ));
+    }
     fn source_for(a: &Account) -> Source {
         Source {
             account: a.id.clone(),
@@ -560,6 +649,62 @@ mod tests {
         let key = var("RUMMIO_TEST_PREFIX");
 
         (dir, client, a, key)
+    }
+    #[cfg(all(feature = "iceberg", feature = "lance"))]
+    #[tokio::test]
+    #[ignore = "requires read access to an isolated test dataset or metadata file"]
+    async fn live_catalog() {
+        use crate::{Meter, catalog::Change, preview};
+        let (_dir, client, a, key) = live_fixture();
+        let source = source_for(&a);
+        let namespace = vec!["team".to_owned(), "samples".to_owned()];
+        client
+            .change_catalog(Change::Group(namespace[..1].to_vec()))
+            .await
+            .unwrap();
+        client
+            .change_catalog(Change::Group(namespace.clone()))
+            .await
+            .unwrap();
+        let mut path = namespace.clone();
+        path.push("demo".to_owned());
+        client
+            .change_catalog(Change::Register(path, source.clone(), key.clone()))
+            .await
+            .unwrap();
+        let root = if key.ends_with('/') {
+            key.clone()
+        } else {
+            preview::table_root(&key).unwrap()
+        };
+        let (grant, token) = client
+            .grant_with_preview(source.clone(), root, "qa".into())
+            .await
+            .unwrap();
+        let agent = client.agent(&token);
+        let desktop = client
+            .preview(source, &key, preview::Request::default(), Meter::default())
+            .await
+            .unwrap();
+        let mcp = agent
+            .sample(
+                &namespace,
+                "demo",
+                preview::Request {
+                    version: Some(desktop.version.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(desktop.version, mcp.version);
+        assert_eq!(desktop.rows, mcp.rows);
+        assert_eq!(desktop.details, mcp.details);
+        client.revoke(grant.id).await.unwrap();
+        assert!(matches!(
+            agent.sample(&namespace, "demo", Default::default()).await,
+            Err(Error::Forbidden)
+        ));
     }
     #[cfg(feature = "iceberg")]
     #[tokio::test]

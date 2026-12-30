@@ -52,13 +52,9 @@ fn catalog_key<'a>(
 }
 
 pub fn table_root(key: &str) -> Result<String, Error> {
-    check_key(key)?;
-    let (folder, file) = key.rsplit_once('/').ok_or(Error::Metadata)?;
-    let root = folder.strip_suffix("/metadata").unwrap_or(folder);
-    if root.is_empty() || key.contains(['\n', '\r']) || !file.ends_with("metadata.json") {
-        return Err(Error::Metadata);
-    }
-    Ok(format!("{root}/"))
+    rummio_storage::iceberg_root(key)
+        .map(str::to_owned)
+        .ok_or(Error::Metadata)
 }
 pub async fn iceberg_file(
     store: &Store,

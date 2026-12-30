@@ -164,6 +164,19 @@ impl Workspace {
                 }
                 el
             })
+            .when(
+                (name.ends_with(".lance/") || name.ends_with("metadata.json"))
+                    && self.selected_target().is_some(),
+                |el| {
+                    el.child(
+                        button("plus", "Add to Catalog…")
+                            .mt(px(9.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(p.tint))
+                            .on_click(Self::click(Command::Catalog(catalog::Form::Register), cx)),
+                    )
+                },
+            )
             .when_some(
                 tab.selected.as_ref().filter(|e| !e.folder()),
                 |el, entry| {

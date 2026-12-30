@@ -130,6 +130,17 @@ pub fn https_endpoint(value: &str) -> Result<String, Error> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
+/// Authorize the whole table, including sibling data and manifest files.
+pub fn iceberg_root(key: &str) -> Option<&str> {
+    check_key(key).ok()?;
+    let (folder, file) = key.rsplit_once('/')?;
+    let root = folder.strip_suffix("/metadata").unwrap_or(folder);
+    if root.is_empty() || key.contains(['\n', '\r']) || !file.ends_with("metadata.json") {
+        return None;
+    }
+    Some(&key[..root.len() + 1])
+}
+
 pub fn check_key(key: &str) -> Result<(), Error> {
     if key.starts_with('/')
         || key.contains("//")
