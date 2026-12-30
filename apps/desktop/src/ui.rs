@@ -1,5 +1,7 @@
 mod chrome;
 mod cloud;
+#[cfg(feature = "measure")]
+mod measure;
 mod settings;
 use crate::regions::{Network, ProviderRegions, Region};
 mod inspector;
@@ -78,6 +80,7 @@ enum Command {
     ManageAccount(AccountId),
     Discover(AccountId),
     Properties,
+    More,
     Dismiss,
     AddBucket(AccountId, Region),
     RegionSettings(AccountId, Region),
@@ -103,7 +106,17 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        Self::initialize(cx);
+        #[cfg(feature = "measure")]
+        let measure = std::env::args().any(|s| s == "--measure");
+        #[cfg(not(feature = "measure"))]
+        let measure = false;
+        if !measure {
+            Self::initialize(cx);
+        }
+        #[cfg(feature = "measure")]
+        if measure {
+            Self::measure(window, cx);
+        }
         Self {
             browser: Browser::new(),
             focus,
@@ -285,6 +298,7 @@ impl Workspace {
             AddAccount => self.edit(Edit::Account(None, Provider::Tos), window, cx),
             Discover(id) => self.discover(id, cx),
             Properties => self.inspect(cx),
+            More => browser.current_mut().advance(),
             Dismiss => self.notice = None,
             ManageAccount(id) => {
                 let provider = browser.account(id).provider;

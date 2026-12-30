@@ -255,24 +255,87 @@ impl Workspace {
             crate::strings::selection(tab.rows.len(), tab.selected.is_some())
         };
         if self.browser.account(tab.loc.account).binding.is_some() {
-            return col().child(
-                row()
-                    .px(px(18.))
-                    .h(px(34.))
-                    .justify_between()
-                    .bg(p.wash)
-                    .text_color(p.text)
-                    .text_size(px(12.))
-                    .child(count)
-                    .when(tab.request.is_some(), |el| {
-                        el.child(
-                            label(crate::strings::LOADING)
-                                .id("stop-load")
-                                .cursor_pointer()
-                                .on_click(Self::click(Command::Cancel, cx)),
-                        )
-                    }),
+            let u = tab.io.usage();
+            let count = if tab.start == 0 {
+                count
+            } else {
+                format!("{}+ · {count}", tab.start)
+            };
+            let first = u
+                .first_batch
+                .map(|t| format!("{} ms", t.as_millis()))
+                .unwrap_or_else(|| "—".into());
+            let status = u
+                .last_status
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "—".into());
+            let details = format!(
+                "Logical LIST {}   HEAD {}   GET {}     HTTP {}     Retries {}     Operator hits {}     First batch {}",
+                u.logical_lists,
+                u.logical_stats,
+                u.logical_reads,
+                status,
+                u.retries,
+                u.operator_hits,
+                first
             );
+            return col()
+                .flex_none()
+                .bg(p.wash)
+                .border_t_1()
+                .border_color(p.edge)
+                .text_color(p.text)
+                .text_size(px(11.5))
+                .when(self.details, |el| {
+                    el.child(row().justify_end().h(px(32.)).px(px(16.)).child(details))
+                })
+                .child(
+                    row()
+                        .px(px(16.))
+                        .h(px(34.))
+                        .gap(px(12.))
+                        .child(label(count))
+                        .when(tab.resume.is_some(), |el| {
+                            el.child(
+                                label(crate::strings::NEXT_PAGE)
+                                    .id("more")
+                                    .cursor_pointer()
+                                    .text_color(p.blue)
+                                    .on_click(Self::click(Command::More, cx)),
+                            )
+                        })
+                        .when(tab.request.is_some() && tab.resume.is_none(), |el| {
+                            el.child(
+                                label(crate::strings::CANCEL)
+                                    .id("stop-load")
+                                    .cursor_pointer()
+                                    .on_click(Self::click(Command::Cancel, cx)),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .child(
+                            row()
+                                .id("io")
+                                .cursor_pointer()
+                                .gap(px(10.))
+                                .hover(move |s| s.text_color(p.blue))
+                                .child(icon("activity", 15., p.blue))
+                                .child(format!(
+                                    "HTTP   LIST {}   HEAD {}   GET {}    {} B    {}",
+                                    u.lists, u.heads, u.gets, u.bytes, first
+                                ))
+                                .child(icon(
+                                    if self.details {
+                                        "chevron-up"
+                                    } else {
+                                        "chevron-down"
+                                    },
+                                    13.,
+                                    p.text,
+                                ))
+                                .on_click(Self::click(Command::Details, cx)),
+                        ),
+                );
         }
         let (bytes, latency, status) = if denied {
             ("320 B", "41 ms", "403")

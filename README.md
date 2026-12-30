@@ -14,3 +14,14 @@ cargo test --locked
 ## Cloud accounts
 
 Add an account and enable the regions you use. If bucket discovery is unavailable, use **+** next to a region to enter a bucket and optional prefix. Favorites stay with their original account. Only use endpoints you trust. Access keys and session tokens are stored in macOS Keychain. Account settings are stored under `~/Library/Application Support/Rummio`.
+
+## Offline measurements
+
+```sh
+cargo test --release --locked -p rummio-storage measure_directory -- --ignored --nocapture
+cargo run --release --locked -p rummio-desktop --features measure -- --measure
+```
+
+The storage test generates paginated TOS and S3 responses for 100,000 and 1,000,000 objects. It counts HTTP response body bytes and measures SDK processing without network latency. The native test draws 100,000 generated rows in pages, reports draw times and checks row lifetimes after closing the tab. Use Activity Monitor for process memory.
+
+Each browser tab holds up to 8,192 rows. Sorting and filtering apply to the current page. **Next page** advances the listing and **Refresh** restarts it. Two background tabs can retain pages. The app does not write object contents or diagnostic logs to disk.

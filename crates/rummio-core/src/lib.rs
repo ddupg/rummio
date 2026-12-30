@@ -1,6 +1,8 @@
 //! Shared account state, credential references and read-only browsing.
 mod state;
-pub use rummio_storage::{Credentials, Object, Properties, Provider, check_key, https_endpoint};
+pub use rummio_storage::{
+    Credentials, Meter, Object, Properties, Provider, Usage, check_key, https_endpoint,
+};
 use rummio_storage::{Store, Target};
 use serde::{Deserialize, Serialize};
 pub use state::State;
@@ -247,10 +249,12 @@ impl Client {
             .map_err(|_| Error::Stopped)?
     }
 
-    pub async fn stat(&self, source: Source, key: &str) -> Result<Properties, Error> {
+    pub async fn stat(&self, source: Source, key: &str, meter: Meter) -> Result<Properties, Error> {
         let _permit = self.permits.acquire().await.map_err(|_| Error::Stopped)?;
-        let store = self.store(source).await?;
-        Ok(store.stat(key).await?)
+        let store = self.store(source, meter.clone()).await?;
+        let result = store.stat(key).await;
+        meter.first_batch();
+        Ok(result?)
     }
 
     pub async fn save(
@@ -269,7 +273,7 @@ impl Client {
         Ok(updated)
     }
 
-    async fn store(&self, source: Source) -> Result<Store, Error> {
+    async fn store(&self, source: Source, meter: Meter) -> Result<Store, Error> {
         let state = self.state.clone();
         let operators = self.operators.clone();
         task::spawn_blocking(move || {
@@ -285,7 +289,8 @@ impl Client {
                 && entry.credentials == credentials
             {
                 entry.last_used = Instant::now();
-                return Ok(entry.store.clone());
+                meter.operator_hit();
+                return Ok(entry.store.measured(meter));
             }
             if cache.len() >= 16
                 && let Some(oldest) = cache
@@ -304,27 +309,32 @@ impl Client {
                     store: store.clone(),
                 },
             );
-            Ok(store)
+            Ok(store.measured(meter))
         })
         .await
         .map_err(|_| Error::Stopped)?
     }
 
-    pub fn browse(&self, source: Source, prefix: String) -> Listing {
+    pub fn browse(&self, source: Source, prefix: String, meter: Meter) -> Listing {
         let (sender, receiver) = mpsc::channel(2);
         let client = self.clone();
         let worker = tokio::spawn(async move {
             let run = async {
-                let _permit = client.permits.acquire().await.map_err(|_| Error::Stopped)?;
-                let store = client.store(source).await?;
+                let store = {
+                    let _permit = client.permits.acquire().await.map_err(|_| Error::Stopped)?;
+                    client.store(source, meter.clone()).await?
+                };
                 let mut pages = store.list(&prefix).await?;
                 let mut limit = 40;
                 while !pages.finished() {
+                    let slot = sender.reserve().await.map_err(|_| Error::Stopped)?;
+                    let _permit = client.permits.acquire().await.map_err(|_| Error::Stopped)?;
                     let page = timeout(Duration::from_secs(30), pages.next(limit))
                         .await
                         .map_err(|_| rummio_storage::Error::Timeout)??;
+                    meter.first_batch();
                     if !page.is_empty() {
-                        sender.send(Ok(page)).await.map_err(|_| Error::Stopped)?;
+                        slot.send(Ok(page));
                     }
                     limit = 256;
                 }

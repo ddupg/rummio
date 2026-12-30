@@ -131,3 +131,5 @@ pub const MISSING_FAVORITE: &str =
     "A favorite needs its original account. Add the account and save the location again.";
 pub const AMBIGUOUS_PATH: &str = "This path cannot be opened without changing the key.";
 pub const DISCOVERY_FAILED: &str = "Could not list buckets";
+
+pub const NEXT_PAGE: &str = "Next page →";

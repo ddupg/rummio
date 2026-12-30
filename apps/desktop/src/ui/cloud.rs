@@ -280,6 +280,22 @@ impl Workspace {
         };
         let active = self.browser.active;
         let pair = self.browser.pair;
+        // Retain two active panes plus at most two recently visited cloud windows.
+        self.next_request += 1;
+        let mut inactive = Vec::new();
+        for (i, tab) in self.browser.tabs.iter_mut().enumerate() {
+            if i == active || pair.is_some_and(|p| p.contains(&i)) {
+                tab.last_visible = self.next_request;
+            } else if self.browser.accounts[tab.loc.account.0].binding.is_some()
+                && (tab.request.is_some() || matches!(tab.listing, Listing::Objects(_)))
+            {
+                inactive.push((tab.last_visible, i));
+            }
+        }
+        inactive.sort_unstable_by(|a, b| b.cmp(a));
+        for (_, i) in inactive.into_iter().skip(2) {
+            self.browser.tabs[i].refresh();
+        }
         for (i, tab) in self.browser.tabs.iter_mut().enumerate() {
             if !(i == active || pair.is_some_and(|p| p.contains(&i)))
                 || tab.listing != Listing::Pending
@@ -296,13 +312,41 @@ impl Workspace {
                 revision: *revision,
                 bucket: tab.loc.bucket.clone(),
             };
-            let mut pages = client.browse(source, tab.loc.prefix.clone());
+            tab.io = Default::default();
+            let mut pages = client.browse(source, tab.loc.prefix.clone(), tab.io.clone());
             self.next_request += 1;
             let request = self.next_request;
             tab.request = Some(request);
             tab.loader = Some(cx.spawn(async move |this, cx| {
                 loop {
                     let next = pages.next().await;
+                    if let Some(Ok(batch)) = &next {
+                        let pause = this
+                            .update(cx, |this, cx| {
+                                let tab = this
+                                    .browser
+                                    .tabs
+                                    .iter_mut()
+                                    .find(|tab| tab.request == Some(request))?;
+                                if let Listing::Objects(entries) = &tab.listing
+                                    && entries.len() + batch.len() > crate::browser::WINDOW_ROWS
+                                {
+                                    let (tx, rx) = tokio::sync::oneshot::channel();
+                                    tab.resume = Some(tx);
+                                    cx.notify();
+                                    Some(rx)
+                                } else {
+                                    None
+                                }
+                            })
+                            .ok()
+                            .flatten();
+                        if let Some(rx) = pause
+                            && rx.await.is_err()
+                        {
+                            break;
+                        }
+                    }
                     let stop = this
                         .update(cx, |this, cx| {
                             let Some(tab) = this
@@ -470,7 +514,9 @@ impl Workspace {
             request,
             result: None,
         });
-        let work = tokio::spawn(async move { client.stat(source, &key).await });
+        let meter = rummio_core::Meter::default();
+        self.browser.current_mut().io = meter.clone();
+        let work = tokio::spawn(async move { client.stat(source, &key, meter).await });
         cx.spawn(async move |this, cx| {
             let result = work
                 .await
