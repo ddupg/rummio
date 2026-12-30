@@ -35,5 +35,5 @@ jobs:
         with:
           persist-credentials: false
       - run: command -v protoc || brew install protobuf
-      - run: cargo clippy --workspace --all-targets --features rummio-desktop/lance --locked -- -D warnings
-      - run: cargo test --locked -p rummio-preview --features lance,parquet
+      - run: cargo clippy --workspace --all-targets --features rummio-desktop/lance,rummio-desktop/iceberg --locked -- -D warnings
+      - run: cargo test --locked -p rummio-preview --features lance,parquet,iceberg

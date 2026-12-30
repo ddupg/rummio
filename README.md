@@ -21,6 +21,8 @@ Run `cargo run --locked --features parquet`. Select a Parquet object, open **Pre
 
 Install `protoc` and use `--features lance` to also preview Lance. Select a `.lance/` folder for a versioned dataset or a `.lance` file for raw rows. Physical files include deleted rows. Dataset pages stay on the same version. The namespace adapter requires a trusted namespace client and table ID.
 
+Use `--features iceberg` for an explicit `metadata.json` in a table root or its `metadata/` directory. The preview uses that file's snapshot and reads only files under the table root. Pages scan forward from the start, up to offset 10,000. Select both lake formats with `--features lance,iceberg`.
+
 ## Offline measurements
 
 ```sh

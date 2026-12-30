@@ -86,6 +86,7 @@ async fn decode(
         rows: out,
         offset,
         total,
+        exact: true,
         details,
     })
 }

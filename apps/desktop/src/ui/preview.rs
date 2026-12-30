@@ -88,7 +88,9 @@ impl Workspace {
                     .border_b_1()
                     .border_color(p.edge)
                     .child(glyph(
-                        if panel.target.key.to_ascii_lowercase().ends_with(".parquet") {
+                        if panel.target.key.ends_with("metadata.json") {
+                            "Iceberg"
+                        } else if panel.target.key.to_ascii_lowercase().ends_with(".parquet") {
                             "Parquet"
                         } else {
                             "Lance"
@@ -282,7 +284,11 @@ impl Workspace {
                 "{}–{} of {}",
                 (data.offset + 1).min(end),
                 end,
-                data.total
+                if data.exact {
+                    data.total.to_string()
+                } else {
+                    format!("at least {}", data.total)
+                }
             )))
             .child(
                 row()

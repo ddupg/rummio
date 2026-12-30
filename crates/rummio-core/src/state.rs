@@ -561,6 +561,61 @@ mod tests {
 
         (dir, client, a, key)
     }
+    #[cfg(feature = "iceberg")]
+    #[tokio::test]
+    #[ignore = "requires a fixed Iceberg fixture with id 3 deleted and an optional append"]
+    async fn live_iceberg() {
+        use crate::{Meter, preview};
+        let (_dir, client, a, key) = live_fixture();
+        let mut version = None;
+        let mut ids = vec![];
+        for offset in [0, 100, 200] {
+            let meter = Meter::limited(preview::MAX_BYTES);
+            let p = client
+                .preview(
+                    source_for(&a),
+                    &key,
+                    preview::Request {
+                        offset,
+                        columns: vec![0, 1],
+                        version: version.clone(),
+                    },
+                    meter.clone(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(p.exact, offset == 200);
+            assert!(p.details[0].starts_with("Fixed metadata"));
+            eprintln!("{} rows · {:?}", p.rows.len(), meter.usage());
+            assert_eq!(meter.usage().lists, 0);
+            for row in p.rows {
+                let id = row[0].parse::<usize>().unwrap();
+                assert_eq!(row[1], format!("r{id}"));
+                ids.push(id);
+            }
+            version = Some(p.version);
+        }
+        assert!(matches!(ids.len(), 239 | 249));
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            (0..ids.len() + 1).filter(|i| *i != 3).collect::<Vec<_>>()
+        );
+        assert!(matches!(
+            client
+                .preview(
+                    source_for(&a),
+                    &key,
+                    preview::Request {
+                        version: Some("different".into()),
+                        ..Default::default()
+                    },
+                    Meter::default()
+                )
+                .await,
+            Err(Error::Preview(preview::Error::Changed))
+        ));
+    }
     #[cfg(feature = "lance")]
     #[tokio::test]
     #[ignore = "requires a Lance fixture with one deletion, an index and an optional append"]

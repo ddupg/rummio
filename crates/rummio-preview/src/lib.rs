@@ -29,10 +29,19 @@ pub struct Preview {
     pub rows: Vec<Vec<String>>,
     pub offset: usize,
     pub total: usize,
+    pub exact: bool,
     pub details: Vec<String>,
 }
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("Choose a metadata.json file in the table's metadata directory.")]
+    Metadata,
+    #[error("The catalog did not return a readable metadata location.")]
+    Catalog,
+    #[error(
+        "Cannot safely read this Iceberg snapshot. Check its files, delete support and encoding."
+    )]
+    Iceberg,
     #[error("This dataset references storage outside the selected table.")]
     External,
     #[error(
@@ -71,7 +80,7 @@ mod lance_table;
 #[cfg(feature = "lance")]
 pub use lance_table::{dataset, managed_dataset, physical};
 
-#[cfg(any(feature = "lance", feature = "parquet"))]
+#[cfg(any(feature = "iceberg", feature = "lance", feature = "parquet"))]
 fn file_version(props: &rummio_storage::Properties, request: &Request) -> Result<String, Error> {
     let version = props
         .version
@@ -86,3 +95,8 @@ fn file_version(props: &rummio_storage::Properties, request: &Request) -> Result
     }
     Ok(version)
 }
+
+#[cfg(feature = "iceberg")]
+mod ice;
+#[cfg(feature = "iceberg")]
+pub use ice::{iceberg_catalog, iceberg_file, table_root};

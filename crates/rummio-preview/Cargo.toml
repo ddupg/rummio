@@ -6,6 +6,10 @@ license.workspace = true
 publish = false
 
 [features]
+iceberg = [
+    "dep:iceberg", "dep:arrow58", "dep:cast58", "dep:schema58", "dep:bytes", "dep:opendal",
+    "dep:typetag", "dep:async-trait", "dep:futures-util",
+]
 lance = [
     "dep:lance", "dep:lance-io", "dep:lance-file", "dep:lance-encoding", "dep:lance-core",
     "dep:lance-table", "dep:lance-namespace", "dep:arrow59", "dep:cast59", "dep:schema59",
@@ -14,6 +18,13 @@ lance = [
 parquet = ["dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema", "dep:parquet", "dep:parquet_opendal", "dep:futures-util"]
 
 [dependencies]
+iceberg = { version = "0.11", optional = true }
+arrow58 = { package = "arrow-array", version = "58.4", optional = true }
+schema58 = { package = "arrow-schema", version = "58.4", optional = true }
+cast58 = { package = "arrow-cast", version = "58.4", optional = true }
+opendal = { version = "0.60", optional = true }
+bytes = { version = "1", optional = true }
+typetag = { version = "0.2", optional = true }
 lance = { version = "15", default-features = false, optional = true }
 lance-io = { version = "15", default-features = false, optional = true }
 lance-core = { version = "15", optional = true }

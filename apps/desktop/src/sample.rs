@@ -51,6 +51,9 @@ impl Entry {
     }
 
     pub fn kind(&self) -> &'static str {
+        if self.name.ends_with("metadata.json") {
+            return "Iceberg";
+        }
         if self.name.ends_with(".lance/") {
             return "Lance";
         }
