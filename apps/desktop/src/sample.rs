@@ -59,6 +59,7 @@ impl Entry {
         }
         match self.name.rsplit('.').next() {
             Some("parquet") => "Parquet",
+            Some("lance") => "Lance",
             Some("json") => "JSON",
             Some("csv") => "CSV",
             Some("md") => "Markdown",

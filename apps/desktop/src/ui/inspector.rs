@@ -130,7 +130,8 @@ impl Workspace {
                                 |el| {
                                     #[cfg(feature = "parquet")]
                                     if self.inspection_target().is_some()
-                                        && name.to_ascii_lowercase().ends_with(".parquet")
+                                        && (name.to_ascii_lowercase().ends_with(".parquet")
+                                            || cfg!(feature = "lance") && kind == "Lance")
                                     {
                                         return el.child(
                                             button("eye", crate::strings::PREVIEW)
@@ -149,6 +150,19 @@ impl Workspace {
                             ),
                     ),
             )
+            .map(|el| {
+                #[cfg(feature = "lance")]
+                if name.ends_with(".lance/") && self.selected_target().is_some() {
+                    return el.child(
+                        button("eye", "Preview dataset")
+                            .mt(px(9.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(p.tint))
+                            .on_click(Self::click(Command::Preview, cx)),
+                    );
+                }
+                el
+            })
             .when_some(
                 tab.selected.as_ref().filter(|e| !e.folder()),
                 |el, entry| {

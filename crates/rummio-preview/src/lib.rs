@@ -33,6 +33,12 @@ pub struct Preview {
 }
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("This dataset references storage outside the selected table.")]
+    External,
+    #[error(
+        "No readable Lance version here. For managed tables, provide the source namespace and table ID."
+    )]
+    Namespace,
     #[error(transparent)]
     Storage(#[from] rummio_storage::Error),
     #[error("This file is invalid or uses an unsupported encoding.")]
@@ -58,4 +64,25 @@ pub fn selection(request: &Request, width: usize) -> Result<Vec<usize>, Error> {
         return Err(Error::Projection);
     }
     Ok(cols)
+}
+
+#[cfg(feature = "lance")]
+mod lance_table;
+#[cfg(feature = "lance")]
+pub use lance_table::{dataset, managed_dataset, physical};
+
+#[cfg(any(feature = "lance", feature = "parquet"))]
+fn file_version(props: &rummio_storage::Properties, request: &Request) -> Result<String, Error> {
+    let version = props
+        .version
+        .clone()
+        .filter(|v| v != "null" && !v.is_empty())
+        .or_else(|| props.etag.clone())
+        .ok_or(Error::Changed)?;
+    if request.version.as_ref().is_some_and(|v| *v != version)
+        || request.offset > 0 && request.version.is_none()
+    {
+        return Err(Error::Changed);
+    }
+    Ok(version)
 }

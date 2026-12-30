@@ -6,19 +6,38 @@ license.workspace = true
 publish = false
 
 [features]
-parquet = ["dep:arrow-array","dep:arrow-cast","dep:arrow-schema","dep:parquet","dep:parquet_opendal","dep:futures-util"]
+lance = [
+    "dep:lance", "dep:lance-io", "dep:lance-file", "dep:lance-encoding", "dep:lance-core",
+    "dep:lance-table", "dep:lance-namespace", "dep:arrow59", "dep:cast59", "dep:schema59",
+    "dep:object_store", "dep:object_store_opendal", "dep:async-trait", "dep:url", "dep:futures-util",
+]
+parquet = ["dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema", "dep:parquet", "dep:parquet_opendal", "dep:futures-util"]
 
 [dependencies]
+lance = { version = "15", default-features = false, optional = true }
+lance-io = { version = "15", default-features = false, optional = true }
+lance-core = { version = "15", optional = true }
+lance-file = { version = "15", optional = true }
+lance-encoding = { version = "15", optional = true }
+lance-namespace = { version = "15", optional = true }
+lance-table = { version = "15", default-features = false, optional = true }
+arrow59 = { package = "arrow-array", version = "59.2", optional = true }
+cast59 = { package = "arrow-cast", version = "59.2", optional = true }
+schema59 = { package = "arrow-schema", version = "59.2", optional = true }
+object_store = { version = "0.14.2", default-features = false, optional = true }
+object_store_opendal = { version = "0.61", optional = true }
+async-trait = { version = "0.1", optional = true }
+url = { version = "2", optional = true }
 rummio-storage.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 arrow-array = { version = "60.2", optional = true }
 arrow-cast = { version = "60.2", optional = true }
 arrow-schema = { version = "60.2", optional = true }
-parquet = { version = "60.2", default-features = false, features = ["async","arrow","snap","zstd","lz4","flate2-zlib-rs","brotli"], optional = true }
+parquet = { version = "60.2", default-features = false, features = ["async", "arrow", "snap", "zstd", "lz4", "flate2-zlib-rs", "brotli"], optional = true }
 parquet_opendal = { version = "0.11", optional = true }
 futures-util = { version = "0.3", optional = true }
 
 [dev-dependencies]
-opendal={version="0.60", features=["services-memory"]}
+opendal = { version = "0.60", features=["services-memory"]}
 tokio.workspace = true

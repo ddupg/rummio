@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [features]
+lance = ["parquet", "rummio-preview/lance"]
 parquet = ["dep:rummio-preview", "rummio-preview/parquet"]
 
 [dependencies]

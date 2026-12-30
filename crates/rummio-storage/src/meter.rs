@@ -83,6 +83,12 @@ struct Transport {
 
 impl HttpTransport for Transport {
     async fn fetch(&self, req: Request<Buffer>) -> opendal::Result<Response<HttpBody>> {
+        if !matches!(*req.method(), Method::HEAD | Method::GET) {
+            return Err(opendal::Error::new(
+                opendal::ErrorKind::PermissionDenied,
+                "Read-only storage.",
+            ));
+        }
         let list = req
             .uri()
             .query()

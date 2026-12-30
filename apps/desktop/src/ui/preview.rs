@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 pub(super) struct Panel {
     id: u64,
-    key: String,
+    target: cloud::Target,
     result: Option<Result<Arc<Preview>, String>>,
     abort: tokio::task::AbortHandle,
     choices: Vec<usize>,
@@ -21,14 +21,20 @@ impl Drop for Panel {
 
 impl Workspace {
     pub(super) fn show_preview(&mut self, request: Request, cx: &mut Context<Self>) {
-        let (Some(client), Some(target)) = (self.cloud.clone(), self.inspection_target()) else {
+        let (Some(client), Some(target)) = (
+            self.cloud.clone(),
+            self.preview
+                .as_ref()
+                .map(|panel| panel.target.clone())
+                .or_else(|| self.selected_target()),
+        ) else {
             return;
         };
         self.next_request += 1;
         let id = self.next_request;
         let meter = Meter::limited(MAX_BYTES);
         self.browser.current_mut().io = meter.clone();
-        let key = target.key.clone();
+        let binding = target.clone();
         let usage = meter.clone();
         let task = tokio::spawn(async move {
             client
@@ -37,7 +43,7 @@ impl Workspace {
         });
         self.preview = Some(Panel {
             id,
-            key,
+            target: binding,
             result: None,
             choices: vec![],
             abort: task.abort_handle(),
@@ -81,9 +87,16 @@ impl Workspace {
                     .gap(px(12.))
                     .border_b_1()
                     .border_color(p.edge)
-                    .child(glyph("Parquet", false))
+                    .child(glyph(
+                        if panel.target.key.to_ascii_lowercase().ends_with(".parquet") {
+                            "Parquet"
+                        } else {
+                            "Lance"
+                        },
+                        false,
+                    ))
                     .child(
-                        label(panel.key.clone())
+                        label(panel.target.key.clone())
                             .flex_1()
                             .font_weight(FontWeight::SEMIBOLD),
                     )
@@ -108,15 +121,15 @@ impl Workspace {
                 .justify_between()
                 .text_color(p.quiet)
                 .child(label(format!(
-                    "HEAD {}    GET {}    {} B    {}",
-                    u.heads, u.gets, u.bytes, latency
+                    "LIST {}    HEAD {}    GET {}    {} B    {}",
+                    u.lists, u.heads, u.gets, u.bytes, latency
                 )))
                 .child(label(
                     panel
                         .result
                         .as_ref()
                         .and_then(|v| v.as_ref().ok())
-                        .map(|data| data.details.join(" · "))
+                        .map(|data| data.details.first().cloned().unwrap_or_default())
                         .unwrap_or_default(),
                 )),
         );
@@ -132,6 +145,15 @@ impl Workspace {
     fn table_preview(&self, panel: &Panel, data: &Arc<Preview>, cx: &Context<Self>) -> Div {
         let p = self.colors;
         let mut schema = col().gap(px(3.)).p(px(10.));
+        for detail in data.details.iter().skip(1) {
+            schema = schema.child(
+                div()
+                    .flex_none()
+                    .p(px(8.))
+                    .text_color(p.quiet)
+                    .child(detail.clone()),
+            );
+        }
         for (i, field) in data.fields.iter().enumerate() {
             let selected = panel.choices.contains(&i);
             schema = schema.child(

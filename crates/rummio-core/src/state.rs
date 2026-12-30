@@ -545,10 +545,7 @@ mod tests {
         ));
     }
     #[cfg(feature = "parquet")]
-    #[tokio::test]
-    #[ignore = "requires a TOS fixture with id, score, category and payload columns"]
-    async fn live_parquet() {
-        use crate::{Client, Meter, preview};
+    fn live_fixture() -> (tempfile::TempDir, crate::Client, crate::Account, String) {
         let dir = tempfile::tempdir().unwrap();
         let state = State::open(dir.path().join("db"), Arc::new(FakeVault::default())).unwrap();
         let var = |key| std::env::var(key).expect("test settings");
@@ -559,8 +556,78 @@ mod tests {
         a.buckets[0].region = a.regions[0].code.clone();
         a.buckets[0].name = var("RUMMIO_TEST_BUCKET");
         let a = state.save(a, Some(creds)).unwrap();
-        let client = Client::new(state);
+        let client = crate::Client::new(state);
         let key = var("RUMMIO_TEST_PREFIX");
+
+        (dir, client, a, key)
+    }
+    #[cfg(feature = "lance")]
+    #[tokio::test]
+    #[ignore = "requires a Lance fixture with one deletion, an index and an optional append"]
+    async fn live_lance() {
+        use crate::{Meter, preview};
+        let (_dir, client, a, key) = live_fixture();
+        let physical = !key.ends_with('/');
+        let mut version = None;
+        for offset in [0, 100, 200] {
+            let meter = Meter::limited(preview::MAX_BYTES);
+            let p = client
+                .preview(
+                    source_for(&a),
+                    &key,
+                    preview::Request {
+                        offset,
+                        columns: vec![0, 1],
+                        version: version.clone(),
+                    },
+                    meter.clone(),
+                )
+                .await
+                .unwrap();
+            eprintln!(
+                "page {offset} · {} rows · {:?} · {:?}",
+                p.total,
+                p.details,
+                meter.usage()
+            );
+            if physical {
+                assert_eq!(p.total, 240)
+            } else {
+                assert!(p.details.iter().any(|d| d.contains("1/")));
+                assert_eq!(p.total, if p.version == "3" { 239 } else { 249 });
+            }
+            for (i, row) in p.rows.iter().enumerate() {
+                let id = offset + i + usize::from(!physical && offset + i >= 3);
+                assert_eq!(row[0], id.to_string());
+                assert_eq!(row[1], format!("r{id}"));
+            }
+            version = Some(p.version);
+        }
+        if !physical {
+            let old = client
+                .preview(
+                    source_for(&a),
+                    &key,
+                    preview::Request {
+                        offset: 100,
+                        columns: vec![0],
+                        version: Some("3".into()),
+                    },
+                    Meter::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(old.total, 239);
+            assert_eq!(old.rows[0][0], "101");
+        }
+    }
+
+    #[cfg(feature = "parquet")]
+    #[tokio::test]
+    #[ignore = "requires a TOS fixture with id, score, category and payload columns"]
+    async fn live_parquet() {
+        use crate::{Meter, preview};
+        let (_dir, client, a, key) = live_fixture();
         let mut version = None;
         for offset in [0, 0, 100, 8150] {
             let meter = Meter::limited(preview::MAX_BYTES);

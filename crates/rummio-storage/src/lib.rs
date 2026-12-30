@@ -206,6 +206,11 @@ impl Store {
         ))
     }
 
+    /// For format adapters that require their own random access interface.
+    pub fn read_only_operator(&self) -> Operator {
+        self.measured(Meter::default()).0
+    }
+
     pub async fn reader(
         &self,
         key: &str,
