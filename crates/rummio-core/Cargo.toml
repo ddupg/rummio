@@ -5,7 +5,11 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+parquet = ["dep:rummio-preview", "rummio-preview/parquet"]
+
 [dependencies]
+rummio-preview = { workspace = true, optional = true }
 rummio-storage.workspace = true
 sha2 = "0.11"
 rusqlite = { version = "0.44", features = ["bundled"] }

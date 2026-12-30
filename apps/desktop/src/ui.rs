@@ -7,6 +7,8 @@ mod settings;
 use crate::regions::{Network, ProviderRegions, Region};
 mod inspector;
 mod pane;
+#[cfg(feature = "parquet")]
+mod preview;
 mod style;
 
 use crate::{
@@ -72,6 +74,8 @@ pub struct Workspace {
     discovery: HashMap<AccountId, cloud::Discovery>,
     pending_favorites: HashSet<Location>,
     properties: Option<cloud::Inspection>,
+    #[cfg(feature = "parquet")]
+    preview: Option<preview::Panel>,
 }
 
 #[derive(Clone)]
@@ -84,6 +88,8 @@ enum Command {
     ManageAccount(AccountId),
     Discover(AccountId),
     Properties,
+    #[cfg(feature = "parquet")]
+    Preview,
     More,
     Dismiss,
     AddBucket(AccountId, Region),
@@ -140,6 +146,8 @@ impl Workspace {
             discovery: Default::default(),
             pending_favorites: Default::default(),
             properties: None,
+            #[cfg(feature = "parquet")]
+            preview: None,
         }
     }
 
@@ -270,6 +278,14 @@ impl Workspace {
         if self.saving {
             return;
         }
+        #[cfg(feature = "parquet")]
+        if self.preview.is_some() {
+            if matches!(cmd, Cancel) {
+                self.preview = None;
+                cx.notify();
+            }
+            return;
+        }
         if matches!(cmd, Cancel)
             && self.editor.is_none()
             && !self.details
@@ -309,6 +325,8 @@ impl Workspace {
             AddAccount => self.edit(Edit::Account(None, Provider::Tos), window, cx),
             Discover(id) => self.discover(id, cx),
             Properties => self.inspect(cx),
+            #[cfg(feature = "parquet")]
+            Preview => self.show_preview(Default::default(), cx),
             More => browser.current_mut().advance(),
             Dismiss => self.notice = None,
             ManageAccount(id) => {
@@ -390,6 +408,15 @@ impl Workspace {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let i = self.browser.active;
         let key = event.keystroke.key.as_str();
+        #[cfg(feature = "parquet")]
+        if self.preview.is_some() {
+            if key == "escape" {
+                self.preview = None;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.editor.as_ref().is_some_and(|e| e.mode.modal()) && key != "escape" {
             if key == "enter" && self.focus.is_focused(window) {
                 self.submit(window, cx);
@@ -511,6 +538,13 @@ impl Render for Workspace {
         } else {
             row().child(self.pane(self.browser.active, pane_width, true, cx))
         };
+        #[cfg(feature = "parquet")]
+        let overlay = self
+            .preview
+            .as_ref()
+            .map(|panel| self.preview_panel(panel, cx));
+        #[cfg(not(feature = "parquet"))]
+        let overlay = None::<Div>;
         row()
             .size_full()
             .relative()
@@ -553,5 +587,6 @@ impl Render for Workspace {
             .when_some(self.editor.as_ref().filter(|e| e.mode.modal()), |el, e| {
                 el.child(self.dialog(e, cx))
             })
+            .when_some(overlay, |el, panel| el.child(panel))
     }
 }

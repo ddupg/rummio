@@ -128,6 +128,17 @@ impl Workspace {
                                     )
                                 },
                                 |el| {
+                                    #[cfg(feature = "parquet")]
+                                    if self.inspection_target().is_some()
+                                        && name.to_ascii_lowercase().ends_with(".parquet")
+                                    {
+                                        return el.child(
+                                            button("eye", crate::strings::PREVIEW)
+                                                .cursor_pointer()
+                                                .hover(move |s| s.bg(p.tint))
+                                                .on_click(Self::click(Command::Preview, cx)),
+                                        );
+                                    }
                                     el.child(button("eye", crate::strings::PREVIEW).tooltip(
                                         |w, cx| {
                                             Tooltip::new(crate::strings::PREVIEW_UNAVAILABLE)

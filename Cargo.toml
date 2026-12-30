@@ -1,6 +1,6 @@
 [workspace]
 default-members = ["apps/desktop"]
-members = ["apps/desktop", "apps/mcp", "crates/rummio-core", "crates/rummio-storage"]
+members = ["apps/desktop", "apps/mcp", "crates/rummio-core", "crates/rummio-storage","crates/rummio-preview"]
 resolver = "3"
 
 [workspace.package]
@@ -8,6 +8,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+rummio-preview = { path = "crates/rummio-preview" }
 rummio-storage = { path = "crates/rummio-storage" }
 rummio-core = { path = "crates/rummio-core" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }

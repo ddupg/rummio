@@ -11,7 +11,10 @@ impl Workspace {
         if account.binding.is_some() {
             body = body
                 .child(
-                    label(format!("{} · {}", account.name, self.browser.uri(loc)))
+                    div()
+                        .child(format!("{} · {}", account.name, self.browser.uri(loc)))
+                        .font_family("Menlo")
+                        .text_size(px(12.))
                         .text_color(p.blue),
                 )
                 .child(label(strings::AGENT_NAME))

@@ -157,7 +157,7 @@ impl Workspace {
         )
     }
 
-    fn checkbox(&self, checked: bool) -> Div {
+    pub(super) fn checkbox(&self, checked: bool) -> Div {
         let p = self.colors;
         center()
             .flex_none()
