@@ -387,6 +387,8 @@ impl Client {
         meter: Meter,
     ) -> Result<preview::Preview, Error> {
         let _permit = self.permits.acquire().await.map_err(|_| Error::Stopped)?;
+        #[cfg(feature = "iceberg")]
+        let bucket = source.bucket.clone();
         let store = self
             .store(source, meter.clone().capped(preview::MAX_BYTES))
             .await?;
@@ -398,6 +400,10 @@ impl Client {
             #[cfg(feature = "lance")]
             if key.to_ascii_lowercase().ends_with(".lance") {
                 return preview::physical(&store, key, request).await;
+            }
+            #[cfg(feature = "iceberg")]
+            if key.ends_with("metadata.json") {
+                return preview::iceberg_file(&store, &bucket, key, request).await;
             }
             if key.to_ascii_lowercase().ends_with(".parquet") {
                 return preview::parquet(&store, key, request).await;

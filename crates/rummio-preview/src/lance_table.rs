@@ -71,6 +71,7 @@ fn page(
         rows: vec![],
         offset: request.offset,
         total,
+        exact: true,
         details,
     })
 }

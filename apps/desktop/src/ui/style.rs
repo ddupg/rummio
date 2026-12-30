@@ -80,7 +80,7 @@ pub fn icon(name: &'static str, width: f32, color: Rgba) -> Svg {
 
 // Rasterize each vector once at the inspector resolution for both sizes.
 pub fn glyph(kind: &str, large: bool) -> impl IntoElement {
-    static ICONS: LazyLock<[Arc<Image>; 7]> = LazyLock::new(|| {
+    static ICONS: LazyLock<[Arc<Image>; 8]> = LazyLock::new(|| {
         [
             vector(
                 r##"<defs><linearGradient id="face" x2="0" y2="1"><stop stop-color="#7dd1ff"/><stop offset="1" stop-color="#37a1f7"/></linearGradient></defs>
@@ -102,11 +102,13 @@ pub fn glyph(kind: &str, large: bool) -> impl IntoElement {
             document("#3186e1", "M6 9h12v9H6ZM6 13h12m-8-4v9", false),
             document("#eb557f", "M9 8v10l8-5z", true),
             document("#73849d", "M7 10h10M7 14h10M7 18h6", false),
+            document("#148cbe", "M5 14l5-6 3 3 2-1 4 4zm1 2h12l-7 4z", true),
         ]
     });
     let i = match kind {
         crate::strings::FOLDER => 0,
         "Lance" => 1,
+        "Iceberg" => 7,
         "Parquet" => 2,
         "JSON" => 3,
         "CSV" => 4,

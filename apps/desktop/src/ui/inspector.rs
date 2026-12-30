@@ -131,7 +131,8 @@ impl Workspace {
                                     #[cfg(feature = "parquet")]
                                     if self.inspection_target().is_some()
                                         && (name.to_ascii_lowercase().ends_with(".parquet")
-                                            || cfg!(feature = "lance") && kind == "Lance")
+                                            || cfg!(feature = "lance") && kind == "Lance"
+                                            || cfg!(feature = "iceberg") && kind == "Iceberg")
                                     {
                                         return el.child(
                                             button("eye", crate::strings::PREVIEW)
