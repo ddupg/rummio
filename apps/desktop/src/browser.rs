@@ -1,8 +1,7 @@
 use crate::listing::{Entry, Listing};
-use crate::regions::{Bucket, Network, Region, RegionConfig};
+use crate::regions::{Bucket, Region, RegionConfig};
 use gpui_kit::{ScrollStrategy, UniformListScrollHandle};
 
-use crate::regions::ProviderRegions;
 pub use rummio_core::Provider;
 use std::sync::Arc;
 
@@ -15,6 +14,7 @@ pub struct CloudAccount {
     pub revision: i64,
     pub name: String,
     pub provider: Provider,
+    pub s3_compatible: bool,
     pub regions: Vec<RegionConfig>,
     pub buckets: Vec<Bucket>,
 }
@@ -27,13 +27,25 @@ impl CloudAccount {
             revision: account.revision,
             name: account.name,
             provider,
-            regions: regions.iter().copied().map(RegionConfig::new).collect(),
+            s3_compatible: false,
+            regions: regions
+                .iter()
+                .cloned()
+                .map(|r| RegionConfig::new(provider, r))
+                .collect(),
             buckets: vec![],
         }
     }
 
+    pub fn compatible_region(&self) -> Option<&RegionConfig> {
+        match self.regions.as_slice() {
+            [config] if self.s3_compatible => Some(config),
+            _ => None,
+        }
+    }
+
     pub fn visible_buckets(&self, config: &RegionConfig) -> impl Iterator<Item = &Bucket> {
-        let (region, enabled, discover) = (config.region, config.enabled, config.discover);
+        let (region, enabled, discover) = (config.region.clone(), config.enabled, config.discover);
         self.buckets
             .iter()
             .filter(move |b| enabled && b.region == region && (b.manual || discover))
@@ -43,7 +55,7 @@ impl CloudAccount {
         self.buckets
             .iter()
             .find(|b| b.name == name)
-            .map(|b| b.region)
+            .map(|b| b.region.clone())
     }
 
     pub fn config(&self, region: Region) -> Option<&RegionConfig> {
@@ -51,7 +63,7 @@ impl CloudAccount {
     }
 
     pub fn remember_bucket(&mut self, name: &str, region: Region) -> Result<(), &'static str> {
-        if !self.config(region).is_some_and(|c| c.enabled) {
+        if !self.config(region.clone()).is_some_and(|c| c.enabled) {
             return Err(crate::strings::REGION_DISABLED);
         }
         if let Some(bucket) = self.buckets.iter_mut().find(|b| b.name == name) {
@@ -403,13 +415,11 @@ impl Browser {
         }
     }
 
-    pub fn save_account(
-        &mut self,
+    fn account_name<'a>(
+        &self,
         existing: Option<AccountId>,
-        provider: Provider,
-        name: &str,
-        regions: &[Region],
-    ) -> Result<AccountId, &'static str> {
+        name: &'a str,
+    ) -> Result<&'a str, &'static str> {
         let name = name.trim();
         if name.is_empty() {
             return Err(crate::strings::MISSING_NAME);
@@ -422,21 +432,83 @@ impl Browser {
         {
             return Err(crate::strings::DUPLICATE_NAME);
         }
-        if regions.is_empty() || regions.iter().any(|r| !provider.regions().contains(r)) {
+        Ok(name)
+    }
+
+    pub fn save_compatible_account(
+        &mut self,
+        existing: Option<AccountId>,
+        name: &str,
+        endpoint: &str,
+        signing_region: &str,
+        discover: bool,
+    ) -> Result<AccountId, &'static str> {
+        let name = self.account_name(existing, name)?;
+        let code = signing_region.trim();
+        if !rummio_core::valid_region_code(code, true) {
+            return Err(crate::strings::INVALID_SIGNING_REGION);
+        }
+        let endpoint = rummio_core::https_endpoint(endpoint)
+            .map_err(|_| crate::strings::INVALID_HTTPS_ENDPOINT)?;
+        let region = Region::Code(code.to_owned().into());
+        let config = RegionConfig {
+            region: region.clone(),
+            enabled: true,
+            endpoint,
+            discover,
+        };
+        if let Some(id) = existing {
+            let account = &mut self.accounts[id.0];
+            let old = account
+                .compatible_region()
+                .ok_or(crate::strings::PROVIDER_LOCKED)?;
+            if old.endpoint != config.endpoint || old.region != region {
+                account.buckets.retain(|b| b.manual);
+                for bucket in &mut account.buckets {
+                    bucket.region = region.clone();
+                }
+            }
+            account.name = name.into();
+            account.regions = vec![config];
+            return Ok(id);
+        }
+        let id = AccountId(self.accounts.len());
+        let mut account = CloudAccount::new(name, Provider::S3, &[]);
+        account.s3_compatible = true;
+        account.regions.push(config);
+        self.accounts.push(account);
+        Ok(id)
+    }
+
+    pub fn save_account(
+        &mut self,
+        existing: Option<AccountId>,
+        provider: Provider,
+        name: &str,
+        regions: &[Region],
+    ) -> Result<AccountId, &'static str> {
+        let name = self.account_name(existing, name)?;
+        if regions.is_empty()
+            || regions
+                .iter()
+                .any(|r| !rummio_core::valid_region_code(r.code(), false))
+        {
             return Err(crate::strings::MISSING_REGION);
         }
         if let Some(id) = existing {
             let account = &mut self.accounts[id.0];
-            if account.provider != provider {
+            if account.provider != provider || account.compatible_region().is_some() {
                 return Err(crate::strings::PROVIDER_LOCKED);
             }
             account.name = name.into();
             for config in &mut account.regions {
                 config.enabled = regions.contains(&config.region);
             }
-            for &region in regions {
-                if account.config(region).is_none() {
-                    account.regions.push(RegionConfig::new(region));
+            for region in regions {
+                if account.config(region.clone()).is_none() {
+                    account
+                        .regions
+                        .push(RegionConfig::new(provider, region.clone()));
                 }
             }
             return Ok(id);
@@ -447,33 +519,37 @@ impl Browser {
         Ok(id)
     }
 
-    pub fn save_network(
+    pub fn save_endpoint(
         &mut self,
         id: AccountId,
-        region: Region,
-        network: Network,
+        region: &Region,
         endpoint: &str,
-        discover: bool,
+        discover: Option<bool>,
     ) -> Result<(), &'static str> {
         let account = &mut self.accounts[id.0];
-        let endpoint = endpoint.trim();
-        if network
-            .default_host(account.provider, region.code)
-            .is_none()
-            && (endpoint.is_empty()
-                || endpoint.chars().any(char::is_whitespace)
-                || endpoint.contains('@'))
-        {
-            return Err(crate::strings::INVALID_ENDPOINT);
+        if account.s3_compatible {
+            return Err(crate::strings::PROVIDER_LOCKED);
         }
         let config = account
             .regions
             .iter_mut()
-            .find(|c| c.region == region)
+            .find(|c| &c.region == region)
             .ok_or(crate::strings::UNKNOWN_REGION)?;
-        config.network = network;
-        config.custom_endpoint = endpoint.into();
-        config.discover = discover;
+        let endpoint = endpoint.trim();
+        let normalized = rummio_core::https_endpoint(endpoint)
+            .map_err(|_| crate::strings::INVALID_HTTPS_ENDPOINT)?;
+        if config.endpoint != endpoint
+            && rummio_core::https_endpoint(&config.endpoint).as_ref() != Ok(&normalized)
+        {
+            account
+                .buckets
+                .retain(|bucket| bucket.manual || &bucket.region != region);
+        }
+        // Persist the address the user confirmed, even if a later catalog changes its default.
+        config.endpoint = endpoint.to_owned();
+        if let Some(discover) = discover {
+            config.discover = discover;
+        }
         Ok(())
     }
 
@@ -654,7 +730,7 @@ mod tests {
             region: BEIJING,
             manual: false,
         });
-        b.save_network(first, BEIJING, Network::Public, "", false)
+        b.save_endpoint(first, &BEIJING, "tos-cn-beijing.volces.com", Some(false))
             .unwrap();
         b.add_bucket(first, SHANGHAI, "disabled").unwrap();
         b.save_account(Some(first), Provider::Tos, "First", &[BEIJING])
@@ -686,28 +762,25 @@ mod tests {
     fn region_settings_are_isolated_and_preserve_open_locations() {
         let mut b = workspace();
         let id = AccountId(0);
-        b.save_network(id, SHANGHAI, Network::Private, "", true)
+        b.save_endpoint(id, &SHANGHAI, "shanghai.example.com", None)
             .unwrap();
         let selected = b.current().unwrap().selected.clone();
         let favorites = b.favorites.clone();
         assert_eq!(b.region(&b.current().unwrap().loc), Some(BEIJING));
         assert!(b.add_bucket(id, SHANGHAI, "shared").is_err());
-        assert!(
-            b.save_network(id, BEIJING, Network::Custom, "", false)
-                .is_err()
-        );
+        assert!(b.save_endpoint(id, &BEIJING, "", Some(false)).is_err());
         assert!(b.account(id).config(BEIJING).unwrap().discover);
-        b.save_network(id, BEIJING, Network::Custom, "storage.example.com", false)
+        b.save_endpoint(id, &BEIJING, "storage.example.com", Some(false))
             .unwrap();
         let dev = b.account(id);
         assert_eq!(dev.visible_buckets(dev.config(BEIJING).unwrap()).count(), 0);
         assert_eq!(
-            dev.config(SHANGHAI).unwrap().endpoint(dev.provider),
-            "tos-cn-shanghai.ivolces.com"
+            dev.config(SHANGHAI).unwrap().endpoint,
+            "shanghai.example.com"
         );
         assert_eq!(
-            b.account(AccountId(1)).config(BEIJING).unwrap().network,
-            Network::Public
+            b.account(AccountId(1)).config(BEIJING).unwrap().endpoint,
+            "tos-cn-beijing.volces.com"
         );
         b.save_account(Some(id), Provider::Tos, "Dev", &[SHANGHAI])
             .unwrap();
@@ -715,7 +788,7 @@ mod tests {
         b.save_account(Some(id), Provider::Tos, "Dev", &[BEIJING, SHANGHAI])
             .unwrap();
         assert_eq!(
-            b.account(id).config(BEIJING).unwrap().custom_endpoint,
+            b.account(id).config(BEIJING).unwrap().endpoint,
             "storage.example.com"
         );
         assert_eq!(b.current().unwrap().selected, selected);
@@ -723,6 +796,26 @@ mod tests {
         b.add_bucket(id, BEIJING, "shared").unwrap();
         let dev = b.account(id);
         assert_eq!(dev.visible_buckets(dev.config(BEIJING).unwrap()).count(), 1);
+    }
+
+    #[test]
+    fn endpoint_changes_invalidate_only_discovered_buckets_for_that_region() {
+        let mut b = workspace();
+        let id = AccountId(0);
+        b.add_bucket(id, BEIJING, "manual").unwrap();
+        b.accounts[id.0].buckets.push(Bucket {
+            name: "other".into(),
+            region: SHANGHAI,
+            manual: false,
+        });
+        b.save_endpoint(id, &BEIJING, "https://tos-cn-beijing.volces.com/", None)
+            .unwrap();
+        assert_eq!(b.account(id).bucket_region("shared"), Some(BEIJING));
+        b.save_endpoint(id, &BEIJING, "proxy.example.com", None)
+            .unwrap();
+        assert_eq!(b.account(id).bucket_region("shared"), None);
+        assert_eq!(b.account(id).bucket_region("manual"), Some(BEIJING));
+        assert_eq!(b.account(id).bucket_region("other"), Some(SHANGHAI));
     }
 
     #[test]
@@ -870,7 +963,7 @@ mod tests {
     fn manual_bucket_does_not_require_listing_or_change_other_accounts() {
         let mut b = workspace();
         let id = AccountId(1);
-        b.save_network(id, BEIJING, Network::Public, "", false)
+        b.save_endpoint(id, &BEIJING, "tos-cn-beijing.volces.com", Some(false))
             .unwrap();
         let count = b.account(id).buckets.len();
         for invalid in ["", "tos://raw", "raw/path", "bad name"] {

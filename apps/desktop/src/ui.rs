@@ -4,8 +4,9 @@ mod chrome;
 mod cloud;
 #[cfg(feature = "measure")]
 mod measure;
+mod region_picker;
 mod settings;
-use crate::regions::{Network, ProviderRegions, Region};
+use crate::regions::{ProviderRegions, Region};
 mod inspector;
 mod pane;
 #[cfg(feature = "parquet")]
@@ -29,7 +30,7 @@ use gpui_kit::{
 use std::collections::{HashMap, HashSet};
 use style::*;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Edit {
     Path,
     Filter,
@@ -37,11 +38,11 @@ enum Edit {
     Catalog(catalog::Form),
     Account(Option<AccountId>, Provider),
     Bucket(AccountId, Region),
-    Network(AccountId, Region),
+    RegionSettings(AccountId, Region),
 }
 
 impl Edit {
-    fn modal(self) -> bool {
+    fn modal(&self) -> bool {
         !matches!(self, Self::Path | Self::Filter)
     }
 }
@@ -49,12 +50,12 @@ impl Edit {
 struct Editor {
     mode: Edit,
     field: Entity<InputState>,
-    regions: Vec<Region>,
-    network: Network,
+    connection: Option<settings::Connection>,
     discover: bool,
     error: Option<String>,
     preview_access: bool,
-    secrets: Option<[Entity<InputState>; 3]>,
+    credentials: Option<settings::CredentialFields>,
+    saved_key: Option<Result<String, String>>,
     prefix: Option<Entity<InputState>>,
     _events: Subscription,
 }
@@ -167,10 +168,9 @@ impl Workspace {
     }
 
     fn edit(&mut self, mode: Edit, window: &mut Window, cx: &mut Context<Self>) {
-        let mut regions = vec![];
-        let mut network = Network::Public;
+        let mut connection = None;
         let mut discover = true;
-        let (value, hint) = match mode {
+        let (value, hint) = match mode.clone() {
             Edit::Catalog(form) => (self.catalog_value(form), "group/name"),
             Edit::Agents => (String::new(), crate::strings::AGENT_NAME),
             Edit::Filter | Edit::Path => {
@@ -184,34 +184,34 @@ impl Workspace {
                 }
             }
             Edit::Account(existing, provider) => {
-                let name = if let Some(id) = existing {
-                    let account = self.browser.account(id);
-                    regions = account
-                        .regions
-                        .iter()
-                        .filter(|c| c.enabled)
-                        .map(|c| c.region)
-                        .collect();
-                    account.name.clone()
-                } else {
-                    regions.push(provider.regions()[0]);
-                    String::new()
-                };
+                let account = existing.map(|id| self.browser.account(id));
+                connection = Some(
+                    if let Some(config) = account.and_then(|a| a.compatible_region()) {
+                        discover = config.discover;
+                        settings::Connection::Compatible(settings::CompatibleFields::new(
+                            &config.endpoint,
+                            config.region.code(),
+                            window,
+                            cx,
+                        ))
+                    } else {
+                        settings::Connection::Regions(region_picker::RegionPicker::new(
+                            provider, account, window, cx,
+                        ))
+                    },
+                );
+                let name = account.map(|a| a.name.clone()).unwrap_or_default();
                 (name, crate::strings::NAME_HINT)
             }
             Edit::Bucket(..) => (String::new(), crate::strings::BUCKET_HINT),
-            Edit::Network(id, region) => {
+            Edit::RegionSettings(id, region) => {
                 let config = self
                     .browser
                     .account(id)
                     .config(region)
                     .expect("configured region");
-                network = config.network;
                 discover = config.discover;
-                (
-                    config.custom_endpoint.clone(),
-                    crate::strings::ENDPOINT_HINT,
-                )
+                (config.endpoint.clone(), crate::strings::ENDPOINT_HINT)
             }
         };
         let field = cx.new(|cx| {
@@ -238,27 +238,24 @@ impl Workspace {
             }
             cx.notify();
         });
-        if !matches!(mode, Edit::Network(..)) || network == Network::Custom {
-            field.update(cx, |input, cx| {
-                input.focus(window, cx);
-                input.select_all(window, cx);
-            });
+        field.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+        let credentials = matches!(mode, Edit::Account(None, _))
+            .then(|| settings::CredentialFields::new(String::new(), window, cx));
+        if let Edit::Account(Some(id), _) = mode {
+            self.load_access_key_id(id, field.entity_id(), cx);
         }
-        let secrets = match mode {
-            Edit::Account(..) => Some(std::array::from_fn(|_| {
-                cx.new(|cx| InputState::new(window, cx).masked(true))
-            })),
-            _ => None,
-        };
         self.editor = Some(Editor {
             preview_access: false,
-            secrets,
+            credentials,
+            saved_key: None,
             prefix: matches!(mode, Edit::Bucket(..))
                 .then(|| cx.new(|cx| InputState::new(window, cx).placeholder("e.g. data/2026/"))),
             mode,
             field,
-            regions,
-            network,
+            connection,
             discover,
             error: None,
             _events: events,
@@ -383,9 +380,9 @@ impl Workspace {
                 self.edit(Edit::Account(Some(id), provider), window, cx);
             }
             AddBucket(id, region) => self.edit(Edit::Bucket(id, region), window, cx),
-            RegionSettings(id, region) => self.edit(Edit::Network(id, region), window, cx),
+            RegionSettings(id, region) => self.edit(Edit::RegionSettings(id, region), window, cx),
             Fold(id, region) => {
-                if !self.folded_regions.remove(&(id, region)) {
+                if !self.folded_regions.remove(&(id, region.clone())) {
                     self.folded_regions.insert((id, region));
                 }
             }

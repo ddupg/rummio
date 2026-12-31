@@ -7,7 +7,7 @@ use serde::Deserialize;
 pub struct RemoteBucket {
     #[serde(rename = "Name")]
     pub name: String,
-    #[serde(rename = "Location", alias = "BucketRegion")]
+    #[serde(default, rename = "Location", alias = "BucketRegion")]
     pub region: String,
 }
 #[derive(Deserialize)]
@@ -86,7 +86,7 @@ async fn request(
     Ok(parts)
 }
 
-// Both services return region metadata from an account-wide request.
+// Some S3-compatible services omit region metadata in ListBuckets.
 pub async fn discover(
     provider: Provider,
     region: &str,
@@ -148,6 +148,12 @@ mod tests {
             assert_eq!(parts.uri.host(), Some("example.invalid"));
             assert_eq!(parts.uri.path(), "/");
             if provider == Provider::S3 {
+                assert!(
+                    parts.headers["authorization"]
+                        .to_str()
+                        .unwrap()
+                        .contains("/test-region/s3/aws4_request")
+                );
                 let url = url::Url::parse(&parts.uri.to_string()).unwrap();
                 assert!(
                     url.query_pairs()
@@ -167,5 +173,10 @@ mod tests {
         assert_eq!(items, tos);
         assert_eq!(items[0].region, "region-a");
         assert!(parse(Provider::Tos, b"{}").is_err());
+        let (plain, _) = parse(Provider::S3,
+            br#"<ListAllMyBucketsResult><Buckets><Bucket><Name>lab</Name></Bucket></Buckets></ListAllMyBucketsResult>"#
+        ).unwrap();
+        assert_eq!(plain[0].name, "lab");
+        assert!(plain[0].region.is_empty());
     }
 }

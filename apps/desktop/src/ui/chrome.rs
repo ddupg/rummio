@@ -50,6 +50,7 @@ impl Workspace {
             let id = AccountId(index);
             let collapsed = self.collapsed.contains(&id);
             let shape = match account.provider {
+                Provider::S3 if account.compatible_region().is_some() => "database",
                 Provider::S3 => "package",
                 Provider::Tos => "cloud",
             };
@@ -120,62 +121,56 @@ impl Workspace {
                     );
                 }
                 for config in account.regions.iter().filter(|c| c.enabled) {
-                    let region = config.region;
-                    let folded = self.folded_regions.contains(&(id, region));
-                    let title = format!("{} · {}", region.code, config.endpoint(account.provider));
-                    let mut branch = col().id(region.code).flex_none().child(
-                        item()
-                            .id("region")
-                            .pl(px(24.))
-                            .pr(px(5.))
-                            .gap(px(5.))
-                            .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
-                            .child(arrow(folded))
-                            .child(
-                                label(region.name)
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text),
-                            )
-                            .when(config.network != Network::Public, |el| {
-                                el.child(icon(
-                                    if config.network == Network::Private {
-                                        "lock-keyhole"
-                                    } else {
-                                        "sliders-horizontal"
-                                    },
-                                    12.,
-                                    p.quiet,
-                                ))
-                            })
-                            .child(div().flex_1())
-                            .child(
-                                self.tool(
-                                    "plus",
-                                    crate::strings::ADD_BUCKET,
-                                    Command::AddBucket(id, region),
-                                    cx,
+                    let region = &config.region;
+                    let folded = self.folded_regions.contains(&(id, region.clone()));
+                    let title = format!("{} · {}", region.code(), config.endpoint);
+                    let mut branch = col()
+                        .id(SharedString::from(region.code().to_owned()))
+                        .flex_none()
+                        .child(
+                            item()
+                                .id("region")
+                                .pl(px(24.))
+                                .pr(px(5.))
+                                .gap(px(5.))
+                                .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
+                                .child(arrow(folded))
+                                .child(
+                                    label(region.name())
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.text),
                                 )
-                                .size(px(21.)),
-                            )
-                            .child(
-                                self.tool(
-                                    "settings-2",
-                                    crate::strings::REGION_SETTINGS,
-                                    Command::RegionSettings(id, region),
-                                    cx,
+                                .child(div().flex_1())
+                                .child(
+                                    self.tool(
+                                        "plus",
+                                        crate::strings::ADD_BUCKET,
+                                        Command::AddBucket(id, region.clone()),
+                                        cx,
+                                    )
+                                    .size(px(21.)),
                                 )
-                                .size(px(21.)),
-                            )
-                            .on_click(Self::click(Command::Fold(id, region), cx)),
-                    );
+                                .when(account.compatible_region().is_none(), |el| {
+                                    el.child(
+                                        self.tool(
+                                            "settings-2",
+                                            crate::strings::REGION_SETTINGS,
+                                            Command::RegionSettings(id, region.clone()),
+                                            cx,
+                                        )
+                                        .size(px(21.)),
+                                    )
+                                })
+                                .on_click(Self::click(Command::Fold(id, region.clone()), cx)),
+                        );
                     if !folded {
                         let mut buckets = account.visible_buckets(config).peekable();
                         let empty = buckets.peek().is_none();
                         for (i, bucket) in buckets.enumerate() {
                             let active = loc
                                 .is_some_and(|loc| loc.account == id && loc.bucket == bucket.name);
-                            let title = format!("{} · {}", bucket.name, region.code);
+                            let title = format!("{} · {}", bucket.name, region.code());
                             branch = branch.child(
                                 item()
                                     .id(("bucket", i))
@@ -216,7 +211,10 @@ impl Workspace {
                                     .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
                                     .child(icon("plus", 14., p.blue))
                                     .child(crate::strings::ADD_BUCKET)
-                                    .on_click(Self::click(Command::AddBucket(id, region), cx)),
+                                    .on_click(Self::click(
+                                        Command::AddBucket(id, region.clone()),
+                                        cx,
+                                    )),
                             );
                         }
                     }

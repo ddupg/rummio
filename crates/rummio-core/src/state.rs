@@ -73,6 +73,10 @@ impl State {
              CREATE TABLE IF NOT EXISTS account_secrets(
                 account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, sealed BLOB NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS account_key_ids(
+                account TEXT PRIMARY KEY REFERENCES account_secrets(account) ON DELETE CASCADE,
+                credential_ref TEXT NOT NULL, access_key_id TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS favorites(
                 account TEXT NOT NULL, bucket TEXT NOT NULL, prefix TEXT NOT NULL,
                 PRIMARY KEY(account,bucket,prefix)
@@ -103,20 +107,25 @@ impl State {
     }
 
     pub(super) fn resolve(&self, source: &Source) -> Result<(Account, String), Error> {
+        self.resolve_account(&source.account, source.revision)
+    }
+
+    pub(super) fn resolve_account(
+        &self,
+        id: &str,
+        revision: i64,
+    ) -> Result<(Account, String), Error> {
         let (config, key): (String, String) = self
             .db()?
             .query_row(
                 "SELECT config,credential_ref FROM accounts WHERE id=?1 AND revision=?2",
-                params![source.account, source.revision],
+                params![id, revision],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?
             .ok_or(Error::Stale)?;
         let account: Account = serde_json::from_str(&config).map_err(|_| Error::InvalidAccount)?;
-        if account.id != source.account
-            || account.revision != source.revision
-            || !key.starts_with(&format!("{}/", source.account))
-        {
+        if account.id != id || account.revision != revision || !key.starts_with(&format!("{id}/")) {
             return Err(Error::Stale);
         }
         account.validate()?;
@@ -169,7 +178,35 @@ impl State {
             .iter()
             .map(|b| b.name.clone())
             .collect::<std::collections::HashSet<_>>();
-        for b in listed {
+        // Discovery can suggest regions, but only the user can enable a connection.
+        const MAX_REGION_SUGGESTIONS: usize = 128;
+        let mut configured = account
+            .regions
+            .iter()
+            .map(|r| r.code.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        let mut suggestions = Vec::new();
+        for b in &listed {
+            if !account.s3_compatible
+                && configured.len() < MAX_REGION_SUGGESTIONS
+                && super::valid_region_code(&b.region, false)
+                && configured.insert(&b.region)
+            {
+                suggestions.push(super::Region {
+                    code: b.region.clone(),
+                    enabled: false,
+                    endpoint: super::default_endpoint(account.provider, &b.region),
+                    discover: true,
+                });
+            }
+        }
+        for mut b in listed {
+            if account.s3_compatible {
+                // The configured endpoint and signing scope apply to every bucket it lists.
+                b.region.clone_from(&account.regions[0].code);
+            } else if b.region.is_empty() {
+                return Err(rummio_storage::Error::Discovery.into());
+            }
             if enabled.contains(b.region.as_str()) && known.insert(b.name.clone()) {
                 account.buckets.push(super::Bucket {
                     name: b.name,
@@ -178,6 +215,7 @@ impl State {
                 });
             }
         }
+        account.regions.extend(suggestions);
         account.validate()?;
         let json = serde_json::to_string(&account).map_err(|_| Error::InvalidAccount)?;
         // Discovery only updates the cache for the account revision that started the request.
@@ -189,6 +227,37 @@ impl State {
             return Err(Error::Stale);
         }
         Ok(account)
+    }
+
+    // Read the display copy and check the revision in the same SQLite snapshot.
+    // Authentication always reads the sealed credentials independently.
+    pub(super) fn access_key_id(&self, id: String, revision: i64) -> Result<String, Error> {
+        self.db()?
+            .query_row(
+                "SELECT k.access_key_id FROM accounts a
+             LEFT JOIN account_key_ids k ON k.account=a.id AND k.credential_ref=a.credential_ref
+             WHERE a.id=?1 AND a.revision=?2",
+                params![id, revision],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .ok_or(Error::Stale)?
+            .ok_or(Error::Credentials)
+    }
+
+    fn store_key_id(
+        db: &Connection,
+        id: &str,
+        key: &str,
+        access_key_id: &str,
+    ) -> Result<(), Error> {
+        db.execute(
+            "INSERT INTO account_key_ids(account,credential_ref,access_key_id) VALUES (?1,?2,?3)
+             ON CONFLICT(account) DO UPDATE SET credential_ref=excluded.credential_ref,
+                                                access_key_id=excluded.access_key_id",
+            params![id, key, access_key_id],
+        )?;
+        Ok(())
     }
 
     pub(super) fn credentials_for(
@@ -255,11 +324,11 @@ impl State {
         }
         account.revision += 1;
         let config = serde_json::to_string(&account).map_err(|_| Error::InvalidAccount)?;
-        let (key, sealed) = if let Some(secret) = credentials {
+        let (key, replacement) = if let Some(secret) = credentials {
             let key = format!("{}/{}", account.id, uuid::Uuid::new_v4());
             let data = Zeroizing::new(serde_json::to_vec(&secret).map_err(|_| Error::Credentials)?);
             let sealed = self.seal(&key, &data)?;
-            (key, Some(sealed))
+            (key, Some((sealed, secret.access_key_id().to_owned())))
         } else {
             (previous.clone().ok_or(Error::Credentials)?, None)
         };
@@ -272,12 +341,13 @@ impl State {
         if changed != 1 {
             return Err(Error::Stale);
         }
-        if let Some(sealed) = sealed {
+        if let Some((sealed, access_key_id)) = replacement {
             tx.execute(
                 "INSERT INTO account_secrets(account,sealed) VALUES(?1,?2)
                  ON CONFLICT(account) DO UPDATE SET sealed=excluded.sealed",
                 params![account.id, sealed],
             )?;
+            Self::store_key_id(&tx, &account.id, &key, &access_key_id)?;
         }
         tx.commit()?;
         Ok(account)
@@ -287,7 +357,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Bucket, Network, Provider, Region};
+    use crate::{Bucket, Provider, Region};
     use std::{
         collections::HashMap,
         sync::{
@@ -334,8 +404,7 @@ mod tests {
         account.regions.push(Region {
             code: "cn-beijing".into(),
             enabled: true,
-            network: Network::Public,
-            custom_endpoint: String::new(),
+            endpoint: crate::default_endpoint(Provider::Tos, "cn-beijing"),
             discover: true,
         });
         account.buckets.push(Bucket {
@@ -345,6 +414,40 @@ mod tests {
         });
         account
     }
+
+    #[test]
+    fn compatible_discovery_uses_the_configured_endpoint_and_signing_region() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(FakeVault::default());
+        let open = || State::open(dir.path().join("db"), vault.clone()).unwrap();
+        let state = open();
+        let mut a = account("lab");
+        a.provider = Provider::S3;
+        a.s3_compatible = true;
+        a.regions[0].code = "lab_1.eu".into();
+        a.buckets.clear();
+        a.regions[0].endpoint.clear();
+        assert!(a.validate().is_err());
+        a.regions[0].endpoint = "https://lab.example:9443".into();
+        let saved = state.save(a, Some(example())).unwrap();
+        let listed = ["", "elsewhere"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, code)| rummio_storage::RemoteBucket {
+                name: format!("bucket-{i}"),
+                region: code.into(),
+            })
+            .collect();
+        state.discovered(saved, listed).unwrap();
+        let restored = open().accounts().unwrap().remove(0);
+        assert!(restored.s3_compatible);
+        for name in ["bucket-0", "bucket-1"] {
+            let target = restored.target(name).unwrap();
+            assert_eq!(target.region, "lab_1.eu");
+            assert_eq!(target.endpoint, "https://lab.example:9443");
+        }
+    }
+
     #[test]
     fn discovery_is_scoped_and_favorites_survive_restart_and_renames() {
         let dir = tempfile::tempdir().unwrap();
@@ -360,6 +463,8 @@ mod tests {
                     ("example", "cn-beijing"),
                     ("other", "cn-beijing"),
                     ("hidden", "us-west-2"),
+                    ("another", "us-west-2"),
+                    ("invalid", "bad/region"),
                 ]
                 .into_iter()
                 .map(|(name, region)| rummio_storage::RemoteBucket {
@@ -369,6 +474,10 @@ mod tests {
                 .collect(),
             )
             .unwrap();
+        assert_eq!(refreshed.regions.len(), 2);
+        assert_eq!(refreshed.regions[1].code, "us-west-2");
+        assert!(!refreshed.regions[1].enabled);
+        assert!(refreshed.target("hidden").is_err());
         assert_eq!(refreshed.buckets.len(), 2);
         assert!(refreshed.buckets[0].manual);
         let fav = super::super::Favorite {
@@ -413,6 +522,13 @@ mod tests {
         let b = state.save(account("second"), Some(example())).unwrap();
         let desktop = crate::Client::new(open());
         desktop.accounts().await.unwrap();
+        assert_eq!(
+            desktop
+                .access_key_id(a.id.clone(), a.revision)
+                .await
+                .unwrap(),
+            "test"
+        );
         desktop.favorites().await.unwrap();
         desktop.catalog().await.unwrap();
         assert_eq!(vault.reads.load(Ordering::Relaxed), 0);
@@ -489,6 +605,15 @@ mod tests {
         }
         let restarted = open();
         let before = vault.reads.load(Ordering::Relaxed);
+        for account in restarted.accounts().unwrap() {
+            assert_eq!(
+                restarted
+                    .access_key_id(account.id, account.revision)
+                    .unwrap(),
+                "test"
+            );
+        }
+        assert_eq!(vault.reads.load(Ordering::Relaxed), before);
         assert_eq!(restarted.import_keychain_accounts(&names).unwrap(), 0);
         for key in &keys {
             assert!(restarted.credentials(key).unwrap() == example());
@@ -533,6 +658,55 @@ mod tests {
         *vault.items.lock().unwrap() = keys;
         client.store(source, Default::default()).await.unwrap();
         assert_eq!(vault.reads.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn visible_key_id_follows_rotation_without_unlocking_credentials() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Arc::new(FakeVault::default());
+        let open = || State::open(tmp.path().join("db"), vault.clone()).unwrap();
+        let state = open();
+        let mut a = state.save(account("first"), Some(example())).unwrap();
+        assert_eq!(
+            open().access_key_id(a.id.clone(), a.revision).unwrap(),
+            "test"
+        );
+        a.name = "renamed".into();
+        let a = open().save(a, None).unwrap();
+        assert_eq!(
+            open().access_key_id(a.id.clone(), a.revision).unwrap(),
+            "test"
+        );
+        let rotated =
+            Credentials::new("new-id".into(), "new-secret".into(), "new-token".into()).unwrap();
+        let updated = state.save(a.clone(), Some(rotated)).unwrap();
+        assert!(matches!(
+            open().access_key_id(a.id, a.revision),
+            Err(Error::Stale)
+        ));
+        assert_eq!(
+            open()
+                .access_key_id(updated.id.clone(), updated.revision)
+                .unwrap(),
+            "new-id"
+        );
+        assert_eq!(vault.reads.load(Ordering::Relaxed), 0);
+
+        let bytes = std::fs::read(tmp.path().join("db")).unwrap();
+        let contents = String::from_utf8_lossy(&bytes);
+        assert!(contents.contains("new-id"));
+        assert!(!contents.contains("new-secret") && !contents.contains("new-token"));
+
+        state
+            .db()
+            .unwrap()
+            .execute("DELETE FROM account_key_ids", [])
+            .unwrap();
+        assert!(matches!(
+            open().access_key_id(updated.id, updated.revision),
+            Err(Error::Credentials)
+        ));
+        assert_eq!(vault.reads.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -889,6 +1063,7 @@ mod tests {
             Credentials::new(var("RUMMIO_TEST_AK"), var("RUMMIO_TEST_SK"), String::new()).unwrap();
         let mut a = account("integration");
         a.regions[0].code = var("RUMMIO_TEST_REGION");
+        a.regions[0].endpoint = crate::default_endpoint(a.provider, &a.regions[0].code);
         a.buckets[0].region = a.regions[0].code.clone();
         a.buckets[0].name = var("RUMMIO_TEST_BUCKET");
         let a = state.save(a, Some(creds)).unwrap();
@@ -921,6 +1096,7 @@ mod tests {
             Credentials::new(var("RUMMIO_TEST_AK"), var("RUMMIO_TEST_SK"), String::new()).unwrap();
         let mut a = account("integration");
         a.regions[0].code = var("RUMMIO_TEST_REGION");
+        a.regions[0].endpoint = crate::default_endpoint(a.provider, &a.regions[0].code);
         a.buckets[0].region = a.regions[0].code.clone();
         a.buckets[0].name = var("RUMMIO_TEST_BUCKET");
         let a = state.save(a, Some(creds)).unwrap();

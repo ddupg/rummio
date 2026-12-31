@@ -288,7 +288,9 @@ impl Workspace {
             )
             .child(field(
                 crate::strings::REGION,
-                self.browser.region(loc).map_or("—", |r| r.code).into(),
+                self.browser
+                    .region(loc)
+                    .map_or_else(|| "—".into(), |r| r.code().to_owned()),
             ))
             .child(field(crate::strings::BUCKET, loc.bucket.clone()))
             .child(

@@ -4,7 +4,7 @@ use crate::{
     regions::{Bucket, RegionConfig},
     strings,
 };
-use rummio_core::{Account, Client, Credentials, Favorite, Source, State};
+use rummio_core::{Account, Client, Favorite, Source, State};
 
 impl CloudAccount {
     fn record(&self) -> Account {
@@ -13,14 +13,14 @@ impl CloudAccount {
             revision: self.revision,
             name: self.name.clone(),
             provider: self.provider,
+            s3_compatible: self.s3_compatible,
             regions: self
                 .regions
                 .iter()
                 .map(|r| rummio_core::Region {
-                    code: r.region.code.into(),
+                    code: r.region.code().into(),
                     enabled: r.enabled,
-                    network: r.network,
-                    custom_endpoint: r.custom_endpoint.clone(),
+                    endpoint: r.endpoint.clone(),
                     discover: r.discover,
                 })
                 .collect(),
@@ -29,7 +29,7 @@ impl CloudAccount {
                 .iter()
                 .map(|b| rummio_core::Bucket {
                     name: b.name.clone(),
-                    region: b.region.code.into(),
+                    region: b.region.code().into(),
                     manual: b.manual,
                 })
                 .collect(),
@@ -38,12 +38,14 @@ impl CloudAccount {
 
     fn from_record(a: Account) -> Result<Self, String> {
         let lookup = |code: &str| {
-            a.provider
-                .regions()
-                .iter()
-                .copied()
-                .find(|r| r.code == code)
-                .ok_or_else(|| format!("{} {code}", strings::UNKNOWN_REGION))
+            if !rummio_core::valid_region_code(code, a.s3_compatible) {
+                return Err(format!("{} {code}", strings::UNKNOWN_REGION));
+            }
+            Ok(if a.s3_compatible {
+                Region::Code(code.to_owned().into())
+            } else {
+                a.provider.resolve(code)
+            })
         };
         let regions = a
             .regions
@@ -52,8 +54,7 @@ impl CloudAccount {
                 Ok(RegionConfig {
                     region: lookup(&r.code)?,
                     enabled: r.enabled,
-                    network: r.network,
-                    custom_endpoint: r.custom_endpoint,
+                    endpoint: r.endpoint,
                     discover: r.discover,
                 })
             })
@@ -73,6 +74,7 @@ impl CloudAccount {
             id: a.id,
             revision: a.revision,
             provider: a.provider,
+            s3_compatible: a.s3_compatible,
             name: a.name,
             regions,
             buckets,
@@ -144,6 +146,32 @@ impl Workspace {
         .detach();
     }
 
+    pub(super) fn load_access_key_id(
+        &self,
+        id: AccountId,
+        field: EntityId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.cloud.clone() else {
+            return;
+        };
+        let account = self.browser.account(id);
+        let account_id = account.id.clone();
+        let revision = account.revision;
+        cx.spawn(async move |this, cx| {
+            let result = client.access_key_id(account_id, revision).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(editor) = &mut this.editor
+                    && editor.field.entity_id() == field
+                {
+                    editor.saved_key = Some(result.map_err(|e| e.to_string()));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn save_form(
         &mut self,
         window: &mut Window,
@@ -153,12 +181,23 @@ impl Workspace {
         let value = editor.field.read(cx).value();
         let mut draft = self.browser.draft();
         let mut open = None;
-        let id = match editor.mode {
-            Edit::Account(existing, provider) => {
-                draft.save_account(existing, provider, &value, &editor.regions)?
+        let id = match editor.mode.clone() {
+            Edit::Account(existing, _) => {
+                match editor.connection.as_ref().expect("account connection") {
+                    settings::Connection::Compatible(fields) => draft.save_compatible_account(
+                        existing,
+                        &value,
+                        &fields.endpoint.read(cx).value(),
+                        &fields.region.read(cx).value(),
+                        editor.discover,
+                    )?,
+                    settings::Connection::Regions(picker) => {
+                        picker.save(&mut draft, existing, &value, cx)?
+                    }
+                }
             }
-            Edit::Network(id, region) => {
-                draft.save_network(id, region, editor.network, &value, editor.discover)?;
+            Edit::RegionSettings(id, region) => {
+                draft.save_endpoint(id, &region, &value, Some(editor.discover))?;
                 id
             }
             Edit::Bucket(id, region) => {
@@ -177,20 +216,11 @@ impl Workspace {
         };
         let current = draft.accounts.remove(id.0);
         let client = self.cloud.clone().ok_or(strings::STATE_UNAVAILABLE)?;
-        let credentials = if let Some(inputs) = &editor.secrets {
-            let [ak, sk, token] = inputs.each_ref().map(|e| e.read(cx).value().to_string());
-            if matches!(editor.mode, Edit::Account(Some(_), _))
-                && ak.is_empty()
-                && sk.is_empty()
-                && token.is_empty()
-            {
-                None
-            } else {
-                Some(Credentials::new(ak, sk, token).map_err(|e| e.to_string())?)
-            }
-        } else {
-            None
-        };
+        let credentials = editor
+            .credentials
+            .as_ref()
+            .map(|fields| fields.read(cx))
+            .transpose()?;
         self.saving = true;
         let record = current.record();
         cx.spawn_in(window, async move |this, cx| {
@@ -613,6 +643,110 @@ mod tests {
     use crate::regions::BEIJING;
 
     #[test]
+    fn compatible_connection_restores_its_scope_and_rebinds_manual_buckets() {
+        let mut browser = Browser::default();
+        let save = |b: &mut Browser, id, host, code| {
+            b.save_compatible_account(id, "Lab", host, code, true)
+        };
+        for (host, code) in [
+            ("", "auto"),
+            ("http://lab.example", "auto"),
+            ("lab.example/bucket", "auto"),
+            ("lab.example", " "),
+            ("lab.example", "a/b"),
+        ] {
+            assert!(save(&mut browser, None, host, code).is_err());
+        }
+        assert!(browser.accounts.is_empty());
+        let id = save(&mut browser, None, "lab.example:9443", " lab_1.eu ").unwrap();
+        let region = browser
+            .account(id)
+            .compatible_region()
+            .unwrap()
+            .region
+            .clone();
+        browser.add_bucket(id, region.clone(), "manual").unwrap();
+        let mut record = browser.account(id).record();
+        record.buckets.push(rummio_core::Bucket {
+            name: "discovered".into(),
+            region: "lab_1.eu".into(),
+            manual: false,
+        });
+        let (mut restored, notice) = restore_browser(vec![record.clone()], vec![]).unwrap();
+        assert!(notice.is_none());
+        assert_eq!(restored.account(id).record(), record);
+        assert_eq!(
+            restored.region(&restored.current().unwrap().loc),
+            Some(region.clone())
+        );
+        assert!(
+            restored
+                .save_endpoint(id, &region, "example.com", Some(true))
+                .is_err()
+        );
+        let target = record.target("manual").unwrap();
+        assert_eq!(target.provider, Provider::S3);
+        assert_eq!(target.region, "lab_1.eu");
+        assert_eq!(target.endpoint, "https://lab.example:9443");
+
+        save(&mut restored, Some(id), &target.endpoint, "us-east-1").unwrap();
+        let changed = restored.account(id).record();
+        assert!(changed.s3_compatible);
+        assert!(changed.target("discovered").is_err());
+        let manual = changed.target("manual").unwrap();
+        assert_eq!(manual.region, "us-east-1");
+        assert_eq!(manual.endpoint, target.endpoint);
+        assert!(
+            restored
+                .save_account(Some(id), Provider::S3, "Lab", &[crate::regions::OREGON])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn unlisted_regions_keep_independent_endpoints_across_restart() {
+        use crate::regions::ProviderRegions;
+        for (provider, expected) in [
+            (Provider::S3, "s3.lab-9.amazonaws.com"),
+            (Provider::Tos, "tos-lab-9.volces.com"),
+        ] {
+            let mut b = Browser::default();
+            let region = provider.resolve("lab-9");
+            let second = provider.resolve("lab-10");
+            let selection = [region.clone(), second.clone()];
+            let id = b.save_account(None, provider, "Lab", &selection).unwrap();
+            assert_eq!(
+                b.account(id).config(region.clone()).unwrap().endpoint,
+                expected
+            );
+            b.save_endpoint(id, &region, expected, None).unwrap();
+            b.save_endpoint(id, &second, "proxy.example.com:9443", None)
+                .unwrap();
+            b.add_bucket(id, region.clone(), "first").unwrap();
+            b.add_bucket(id, second.clone(), "second").unwrap();
+            b.save_account(Some(id), provider, "Lab", std::slice::from_ref(&region))
+                .unwrap();
+            let (mut restored, notice) =
+                restore_browser(vec![b.account(id).record()], vec![]).unwrap();
+            assert!(notice.is_none());
+            assert!(restored.account(id).record().target("second").is_err());
+            restored
+                .save_account(Some(id), provider, "Lab", &selection)
+                .unwrap();
+            let saved = restored.account(id).record();
+            assert!(!saved.s3_compatible);
+            assert_eq!(
+                saved.target("first").unwrap().endpoint,
+                format!("https://{expected}")
+            );
+            assert_eq!(
+                saved.target("second").unwrap().endpoint,
+                "https://proxy.example.com:9443"
+            );
+        }
+    }
+
+    #[test]
     fn restore_distinguishes_unreadable_accounts_from_first_launch() {
         let (empty, notice) = restore_browser(vec![], vec![]).unwrap();
         assert!(empty.accounts.is_empty() && empty.current().is_none() && notice.is_none());
@@ -625,7 +759,7 @@ mod tests {
         let saved = draft.account(id).record();
         let mut unknown = Account::new("Other".into(), Provider::Tos);
         unknown.regions = saved.regions.clone();
-        unknown.regions[0].code = "unknown-region".into();
+        unknown.regions[0].code = "bad/region".into();
         assert!(restore_browser(vec![unknown.clone()], vec![]).is_err());
 
         let favorites = [&unknown, &saved].map(|a| Favorite {
@@ -635,7 +769,7 @@ mod tests {
         });
         let (browser, notice) =
             restore_browser(vec![unknown, saved.clone()], favorites.into()).unwrap();
-        assert!(notice.unwrap().contains("unknown-region"));
+        assert!(notice.unwrap().contains("bad/region"));
         assert_eq!(browser.accounts.len(), 1);
         assert_eq!(browser.account(AccountId(0)).id, saved.id);
         assert_eq!(

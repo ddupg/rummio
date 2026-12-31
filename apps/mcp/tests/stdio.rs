@@ -44,7 +44,7 @@ fn exercise(executable: &Path, args: &[&str]) {
     assert!(file.exists());
     let db = Connection::open(file).unwrap();
     let id = "d3341910-02bc-41bc-a94b-ff1d17e3945e";
-    let config = json!({"id":id,"revision":1,"provider":"Tos","name":"test","regions":[{"code":"cn-beijing","network":"Public","custom_endpoint":"","enabled":true,"discover":false}],"buckets":[{"name":"test-bucket","region":"cn-beijing","manual":true}]});
+    let config = json!({"id":id,"revision":1,"provider":"Tos","name":"test","regions":[{"code":"cn-beijing","endpoint":"tos-cn-beijing.volces.com","enabled":true,"discover":false}],"buckets":[{"name":"test-bucket","region":"cn-beijing","manual":true}]});
     db.execute(
         "INSERT INTO accounts VALUES (?1,'test',1,?2,?3)",
         params![id, config.to_string(), format!("{id}/unused")],

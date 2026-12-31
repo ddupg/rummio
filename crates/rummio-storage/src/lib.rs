@@ -41,6 +41,11 @@ impl Credentials {
         value.validate()?;
         Ok(value)
     }
+
+    pub fn access_key_id(&self) -> &str {
+        &self.access_key
+    }
+
     fn validate(&self) -> Result<(), Error> {
         if self.access_key.trim().is_empty()
             || self.secret_key.trim().is_empty()
