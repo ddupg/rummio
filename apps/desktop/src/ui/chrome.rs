@@ -142,17 +142,6 @@ impl Workspace {
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(p.text),
                                 )
-                                .when(config.network != Network::Public, |el| {
-                                    el.child(icon(
-                                        if config.network == Network::Private {
-                                            "lock-keyhole"
-                                        } else {
-                                            "sliders-horizontal"
-                                        },
-                                        12.,
-                                        p.quiet,
-                                    ))
-                                })
                                 .child(div().flex_1())
                                 .child(
                                     self.tool(

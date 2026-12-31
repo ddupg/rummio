@@ -4,6 +4,7 @@ mod chrome;
 mod cloud;
 #[cfg(feature = "measure")]
 mod measure;
+mod region_picker;
 mod settings;
 use crate::regions::{Network, ProviderRegions, Region};
 mod inspector;
@@ -49,9 +50,7 @@ impl Edit {
 struct Editor {
     mode: Edit,
     field: Entity<InputState>,
-    regions: Vec<Region>,
-    compatible: Option<settings::CompatibleFields>,
-    network: Network,
+    connection: Option<settings::Connection>,
     discover: bool,
     error: Option<String>,
     preview_access: bool,
@@ -169,9 +168,7 @@ impl Workspace {
     }
 
     fn edit(&mut self, mode: Edit, window: &mut Window, cx: &mut Context<Self>) {
-        let mut regions = vec![];
-        let mut compatible = None;
-        let mut network = Network::Public;
+        let mut connection = None;
         let mut discover = true;
         let (value, hint) = match mode.clone() {
             Edit::Catalog(form) => (self.catalog_value(form), "group/name"),
@@ -187,29 +184,23 @@ impl Workspace {
                 }
             }
             Edit::Account(existing, provider) => {
-                let name = if let Some(id) = existing {
-                    let account = self.browser.account(id);
-                    if let Some(config) = account.compatible_region() {
-                        compatible = Some(settings::CompatibleFields::new(
+                let account = existing.map(|id| self.browser.account(id));
+                connection = Some(
+                    if let Some(config) = account.and_then(|a| a.compatible_region()) {
+                        discover = config.discover;
+                        settings::Connection::Compatible(settings::CompatibleFields::new(
                             &config.custom_endpoint,
                             config.region.code(),
                             window,
                             cx,
-                        ));
-                        discover = config.discover;
+                        ))
                     } else {
-                        regions = account
-                            .regions
-                            .iter()
-                            .filter(|c| c.enabled)
-                            .map(|c| c.region.clone())
-                            .collect();
-                    }
-                    account.name.clone()
-                } else {
-                    regions.push(provider.regions()[0].clone());
-                    String::new()
-                };
+                        settings::Connection::Regions(region_picker::RegionPicker::new(
+                            provider, account, window, cx,
+                        ))
+                    },
+                );
+                let name = account.map(|a| a.name.clone()).unwrap_or_default();
                 (name, crate::strings::NAME_HINT)
             }
             Edit::Bucket(..) => (String::new(), crate::strings::BUCKET_HINT),
@@ -219,10 +210,9 @@ impl Workspace {
                     .account(id)
                     .config(region)
                     .expect("configured region");
-                network = config.network;
                 discover = config.discover;
                 (
-                    config.custom_endpoint.clone(),
+                    config.endpoint(self.browser.account(id).provider),
                     crate::strings::ENDPOINT_HINT,
                 )
             }
@@ -251,12 +241,10 @@ impl Workspace {
             }
             cx.notify();
         });
-        if !matches!(mode, Edit::Network(..)) || network == Network::Custom {
-            field.update(cx, |input, cx| {
-                input.focus(window, cx);
-                input.select_all(window, cx);
-            });
-        }
+        field.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
         let credentials = matches!(mode, Edit::Account(None, _))
             .then(|| settings::CredentialFields::new(String::new(), window, cx));
         if let Edit::Account(Some(id), _) = mode {
@@ -270,9 +258,7 @@ impl Workspace {
                 .then(|| cx.new(|cx| InputState::new(window, cx).placeholder("e.g. data/2026/"))),
             mode,
             field,
-            regions,
-            compatible,
-            network,
+            connection,
             discover,
             error: None,
             _events: events,

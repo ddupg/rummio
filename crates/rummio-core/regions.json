@@ -1,0 +1,54 @@
+{
+  "Tos": {
+    "endpoint_template": "tos-{region}.volces.com",
+    "legacy_private_template": "tos-{region}.ivolces.com",
+    "regions": [
+      {"code": "cn-beijing", "name": "Beijing"},
+      {"code": "cn-shanghai", "name": "Shanghai"},
+      {"code": "cn-guangzhou", "name": "Guangzhou"},
+      {"code": "ap-southeast-1", "name": "Singapore"},
+      {"code": "cn-hongkong", "name": "Hong Kong"},
+      {"code": "ap-southeast-3", "name": "Jakarta"}
+    ]
+  },
+  "S3": {
+    "endpoint_template": "s3.{region}.amazonaws.com",
+    "regions": [
+      {"code": "us-west-2", "name": "Oregon"},
+      {"code": "us-east-1", "name": "N. Virginia"},
+      {"code": "eu-west-1", "name": "Ireland"},
+      {"code": "ap-southeast-1", "name": "Singapore"},
+      {"code": "us-east-2", "name": "Ohio"},
+      {"code": "us-west-1", "name": "N. California"},
+      {"code": "af-south-1", "name": "Cape Town"},
+      {"code": "ap-east-1", "name": "Hong Kong"},
+      {"code": "ap-south-2", "name": "Hyderabad"},
+      {"code": "ap-southeast-3", "name": "Jakarta"},
+      {"code": "ap-southeast-5", "name": "Malaysia"},
+      {"code": "ap-southeast-4", "name": "Melbourne"},
+      {"code": "ap-south-1", "name": "Mumbai"},
+      {"code": "ap-southeast-6", "name": "New Zealand"},
+      {"code": "ap-northeast-3", "name": "Osaka"},
+      {"code": "ap-northeast-2", "name": "Seoul"},
+      {"code": "ap-southeast-2", "name": "Sydney"},
+      {"code": "ap-east-2", "name": "Taipei"},
+      {"code": "ap-southeast-7", "name": "Thailand"},
+      {"code": "ap-northeast-1", "name": "Tokyo"},
+      {"code": "ca-central-1", "name": "Canada Central"},
+      {"code": "ca-west-1", "name": "Calgary"},
+      {"code": "eu-central-1", "name": "Frankfurt"},
+      {"code": "eu-west-2", "name": "London"},
+      {"code": "eu-south-1", "name": "Milan"},
+      {"code": "eu-west-3", "name": "Paris"},
+      {"code": "eu-south-2", "name": "Spain"},
+      {"code": "eu-north-1", "name": "Stockholm"},
+      {"code": "eu-central-2", "name": "Zurich"},
+      {"code": "il-central-1", "name": "Tel Aviv"},
+      {"code": "mx-central-1", "name": "Mexico Central"},
+      {"code": "me-south-1", "name": "Bahrain"},
+      {"code": "me-central-1", "name": "UAE"},
+      {"code": "sa-west-1", "name": "Chile"},
+      {"code": "sa-east-1", "name": "São Paulo"}
+    ]
+  }
+}

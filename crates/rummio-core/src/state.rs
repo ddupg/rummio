@@ -178,6 +178,29 @@ impl State {
             .iter()
             .map(|b| b.name.clone())
             .collect::<std::collections::HashSet<_>>();
+        // Discovery can suggest regions, but only the user can enable a connection.
+        const MAX_REGION_SUGGESTIONS: usize = 128;
+        let mut configured = account
+            .regions
+            .iter()
+            .map(|r| r.code.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        let mut suggestions = Vec::new();
+        for b in &listed {
+            if !account.s3_compatible
+                && configured.len() < MAX_REGION_SUGGESTIONS
+                && super::valid_region_code(&b.region, false)
+                && configured.insert(&b.region)
+            {
+                suggestions.push(super::Region {
+                    code: b.region.clone(),
+                    enabled: false,
+                    network: super::Network::Public,
+                    custom_endpoint: String::new(),
+                    discover: true,
+                });
+            }
+        }
         for mut b in listed {
             if account.s3_compatible {
                 // The configured endpoint and signing scope apply to every bucket it lists.
@@ -193,6 +216,7 @@ impl State {
                 });
             }
         }
+        account.regions.extend(suggestions);
         account.validate()?;
         let json = serde_json::to_string(&account).map_err(|_| Error::InvalidAccount)?;
         // Discovery only updates the cache for the account revision that started the request.
@@ -446,6 +470,8 @@ mod tests {
                     ("example", "cn-beijing"),
                     ("other", "cn-beijing"),
                     ("hidden", "us-west-2"),
+                    ("another", "us-west-2"),
+                    ("invalid", "bad/region"),
                 ]
                 .into_iter()
                 .map(|(name, region)| rummio_storage::RemoteBucket {
@@ -455,6 +481,10 @@ mod tests {
                 .collect(),
             )
             .unwrap();
+        assert_eq!(refreshed.regions.len(), 2);
+        assert_eq!(refreshed.regions[1].code, "us-west-2");
+        assert!(!refreshed.regions[1].enabled);
+        assert!(refreshed.target("hidden").is_err());
         assert_eq!(refreshed.buckets.len(), 2);
         assert!(refreshed.buckets[0].manual);
         let fav = super::super::Favorite {

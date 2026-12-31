@@ -2,6 +2,8 @@
 pub mod agent;
 pub mod catalog;
 mod format;
+mod regions;
+pub use regions::{RegionHint, suggested_regions};
 mod state;
 pub use format::{Detection, Format};
 #[cfg(feature = "parquet")]
@@ -80,19 +82,9 @@ pub struct Region {
     pub discover: bool,
 }
 
-impl Network {
-    pub fn default_host(self, provider: Provider, code: &str) -> Option<String> {
-        match (provider, self) {
-            (Provider::Tos, Self::Public) => Some(format!("tos-{code}.volces.com")),
-            (Provider::Tos, Self::Private) => Some(format!("tos-{code}.ivolces.com")),
-            (Provider::S3, Self::Public) => Some(format!("s3.{code}.amazonaws.com")),
-            _ => None,
-        }
-    }
-}
-
 pub fn valid_region_code(code: &str, s3_compatible: bool) -> bool {
     !code.is_empty()
+        && (s3_compatible || (code.len() <= 63 && !code.starts_with('-') && !code.ends_with('-')))
         && !code.contains("..")
         && code.bytes().all(|b| {
             b.is_ascii_alphanumeric() || b == b'-' || (s3_compatible && matches!(b, b'_' | b'.'))
