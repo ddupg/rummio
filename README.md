@@ -2,6 +2,16 @@
 
 Rummio is a macOS app for managing cloud storage and data lakes. The desktop browser supports TOS and Amazon S3. Sample accounts use offline data.
 
+## Install
+
+On Apple Silicon, install the [Homebrew Cask](https://github.com/ddupg/homebrew-ddupg) or download the [latest DMG](https://github.com/ddupg/rummio/releases/latest).
+
+```sh
+brew install --cask ddupg/ddupg/rummio
+```
+
+Releases use an ad hoc signature and are not notarized by Apple. [Gatekeeper](https://support.apple.com/en-us/102445) may block the first launch.
+
 ## Development
 
 Install [rustup](https://rustup.rs/) and the Xcode Command Line Tools.
@@ -12,6 +22,14 @@ cargo test --workspace --locked
 ```
 
 Install `protoc` and run `scripts/package-macos.sh` to build `target/compact/Rummio.app` with all preview formats and MCP. Add `--dmg` to create a compressed disk image. The script uses the “Rummio Local Development” signing identity or the certificate fingerprint in `RUMMIO_SIGN_IDENTITY`.
+
+## Release
+
+Set the desktop crate version and `CFBundleShortVersionString` to the same X.Y.Z value, increment `CFBundleVersion`, and update `Cargo.lock`. Run `scripts/release-macos.sh` from a clean checkout or run **Release** manually in Actions to verify a candidate without publishing.
+
+Push the matching `vX.Y.Z` tag on a tested commit from `main` to publish the DMG and SHA-256 file. The workflow then notifies the tap and waits for the Cask update. To retry, rerun the failed job or run **Update Rummio Cask** in the tap with the published tag.
+
+The notification uses the `HOMEBREW_DDUPG_DISPATCH_TOKEN` Actions secret with Contents write and Actions read on `ddupg/homebrew-ddupg`.
 
 ## Cloud accounts
 
