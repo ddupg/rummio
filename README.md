@@ -33,7 +33,9 @@ The notification uses the `HOMEBREW_DDUPG_DISPATCH_TOKEN` Actions secret with Co
 
 ## Cloud accounts
 
-On first launch, choose **Add cloud account** (⌘N), select Volcengine TOS or Amazon S3, enter your credentials and enable the regions you use. Rummio opens the first visible bucket when one is available. If bucket discovery is unavailable, use **+** next to a region to enter a bucket and optional prefix. Favorites stay with their original account. Only use endpoints you trust.
+On first launch, choose **Add cloud account** (⌘N), select a service and enter your credentials. For Volcengine TOS and Amazon S3, enable the regions you use. Rummio opens the first visible bucket when one is available. If bucket discovery is unavailable, use **+** next to a region to enter a bucket and optional prefix. Favorites stay with their original account. Only use endpoints you trust.
+
+For **S3-compatible** storage, enter the service’s HTTPS **Endpoint** (without a bucket or path) and the **Signing region** specified by your provider. Rummio uses that region to sign requests to the supplied endpoint. Changing the region leaves the endpoint unchanged. Use a separate account for each endpoint and signing region pair. If the service does not support listing buckets, turn off **Discover buckets automatically** and add buckets manually.
 
 Rummio stores account settings and access key IDs in plain text under `~/Library/Application Support/Rummio`. Secret keys and session tokens are encrypted with a key held in macOS Keychain. The desktop app and MCP helper each unlock the key on first use.
 

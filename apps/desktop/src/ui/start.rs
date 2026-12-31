@@ -71,7 +71,7 @@ impl Workspace {
             body.child(img(LOGO.clone()).size(px(104.)))
                 .child(title("Welcome to Rummio"))
                 .child(hint(
-                    "Connect Volcengine TOS or Amazon S3 to browse your buckets.",
+                    "Connect Volcengine TOS, Amazon S3 or S3-compatible storage.",
                 ))
                 .child(action(
                     "plus",
@@ -114,7 +114,7 @@ impl Workspace {
                         .regions
                         .iter()
                         .filter(|r| r.enabled)
-                        .map(move |r| (AccountId(i), r.region))
+                        .map(move |r| (AccountId(i), r.region.clone()))
                 });
             let first = regions.next();
             let body = body
@@ -139,13 +139,13 @@ impl Workspace {
                 .child(action(
                     "plus",
                     strings::ADD_BUCKET,
-                    Command::AddBucket(id, region),
+                    Command::AddBucket(id, region.clone()),
                 ))
                 .child(
                     label(format!(
                         "{} · {}",
                         self.browser.account(id).name,
-                        region.name
+                        region.name()
                     ))
                     .max_w(px(480.))
                     .text_color(p.quiet),

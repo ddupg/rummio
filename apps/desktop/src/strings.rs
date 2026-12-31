@@ -8,6 +8,12 @@ pub const ADD_ACCOUNT: &str = "Add account";
 pub const ADD_AND_OPEN: &str = "Add and open";
 pub const ADD_BUCKET: &str = "Add bucket";
 pub const ADD_CLOUD_ACCOUNT: &str = "Add cloud account";
+pub const S3_COMPATIBLE: &str = "S3-compatible";
+pub const SIGNING_REGION: &str = "Signing region";
+pub const INVALID_SIGNING_REGION: &str =
+    "Enter a signing region using letters, digits, hyphens, underscores or dots.";
+pub const INVALID_HTTPS_ENDPOINT: &str =
+    "Enter an HTTPS endpoint without a bucket, path or credentials.";
 pub const AMAZON_S3: &str = "Amazon S3";
 pub const AUTO: &str = "Auto";
 pub const AUTO_DISCOVERY: &str = "Discover buckets automatically";

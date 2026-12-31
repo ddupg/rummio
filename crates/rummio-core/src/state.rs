@@ -178,7 +178,13 @@ impl State {
             .iter()
             .map(|b| b.name.clone())
             .collect::<std::collections::HashSet<_>>();
-        for b in listed {
+        for mut b in listed {
+            if account.s3_compatible {
+                // The configured endpoint and signing scope apply to every bucket it lists.
+                b.region.clone_from(&account.regions[0].code);
+            } else if b.region.is_empty() {
+                return Err(rummio_storage::Error::Discovery.into());
+            }
             if enabled.contains(b.region.as_str()) && known.insert(b.name.clone()) {
                 account.buckets.push(super::Bucket {
                     name: b.name,
@@ -390,6 +396,41 @@ mod tests {
         });
         account
     }
+
+    #[test]
+    fn compatible_discovery_uses_the_configured_endpoint_and_signing_region() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(FakeVault::default());
+        let open = || State::open(dir.path().join("db"), vault.clone()).unwrap();
+        let state = open();
+        let mut a = account("lab");
+        a.provider = Provider::S3;
+        a.s3_compatible = true;
+        a.regions[0].code = "lab_1.eu".into();
+        a.buckets.clear();
+        assert!(a.validate().is_err());
+        a.regions[0].network = Network::Custom;
+        assert!(a.validate().is_err());
+        a.regions[0].custom_endpoint = "https://lab.example:9443".into();
+        let saved = state.save(a, Some(example())).unwrap();
+        let listed = ["", "elsewhere"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, code)| rummio_storage::RemoteBucket {
+                name: format!("bucket-{i}"),
+                region: code.into(),
+            })
+            .collect();
+        state.discovered(saved, listed).unwrap();
+        let restored = open().accounts().unwrap().remove(0);
+        assert!(restored.s3_compatible);
+        for name in ["bucket-0", "bucket-1"] {
+            let target = restored.target(name).unwrap();
+            assert_eq!(target.region, "lab_1.eu");
+            assert_eq!(target.endpoint, "https://lab.example:9443");
+        }
+    }
+
     #[test]
     fn discovery_is_scoped_and_favorites_survive_restart_and_renames() {
         let dir = tempfile::tempdir().unwrap();

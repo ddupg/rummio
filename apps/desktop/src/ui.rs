@@ -29,7 +29,7 @@ use gpui_kit::{
 use std::collections::{HashMap, HashSet};
 use style::*;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Edit {
     Path,
     Filter,
@@ -41,7 +41,7 @@ enum Edit {
 }
 
 impl Edit {
-    fn modal(self) -> bool {
+    fn modal(&self) -> bool {
         !matches!(self, Self::Path | Self::Filter)
     }
 }
@@ -50,6 +50,7 @@ struct Editor {
     mode: Edit,
     field: Entity<InputState>,
     regions: Vec<Region>,
+    compatible: Option<settings::CompatibleFields>,
     network: Network,
     discover: bool,
     error: Option<String>,
@@ -169,9 +170,10 @@ impl Workspace {
 
     fn edit(&mut self, mode: Edit, window: &mut Window, cx: &mut Context<Self>) {
         let mut regions = vec![];
+        let mut compatible = None;
         let mut network = Network::Public;
         let mut discover = true;
-        let (value, hint) = match mode {
+        let (value, hint) = match mode.clone() {
             Edit::Catalog(form) => (self.catalog_value(form), "group/name"),
             Edit::Agents => (String::new(), crate::strings::AGENT_NAME),
             Edit::Filter | Edit::Path => {
@@ -187,15 +189,25 @@ impl Workspace {
             Edit::Account(existing, provider) => {
                 let name = if let Some(id) = existing {
                     let account = self.browser.account(id);
-                    regions = account
-                        .regions
-                        .iter()
-                        .filter(|c| c.enabled)
-                        .map(|c| c.region)
-                        .collect();
+                    if let Some(config) = account.compatible_region() {
+                        compatible = Some(settings::CompatibleFields::new(
+                            &config.custom_endpoint,
+                            config.region.code(),
+                            window,
+                            cx,
+                        ));
+                        discover = config.discover;
+                    } else {
+                        regions = account
+                            .regions
+                            .iter()
+                            .filter(|c| c.enabled)
+                            .map(|c| c.region.clone())
+                            .collect();
+                    }
                     account.name.clone()
                 } else {
-                    regions.push(provider.regions()[0]);
+                    regions.push(provider.regions()[0].clone());
                     String::new()
                 };
                 (name, crate::strings::NAME_HINT)
@@ -259,6 +271,7 @@ impl Workspace {
             mode,
             field,
             regions,
+            compatible,
             network,
             discover,
             error: None,
@@ -386,7 +399,7 @@ impl Workspace {
             AddBucket(id, region) => self.edit(Edit::Bucket(id, region), window, cx),
             RegionSettings(id, region) => self.edit(Edit::Network(id, region), window, cx),
             Fold(id, region) => {
-                if !self.folded_regions.remove(&(id, region)) {
+                if !self.folded_regions.remove(&(id, region.clone())) {
                     self.folded_regions.insert((id, region));
                 }
             }

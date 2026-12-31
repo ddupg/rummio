@@ -27,13 +27,20 @@ impl CloudAccount {
             revision: account.revision,
             name: account.name,
             provider,
-            regions: regions.iter().copied().map(RegionConfig::new).collect(),
+            regions: regions.iter().cloned().map(RegionConfig::new).collect(),
             buckets: vec![],
         }
     }
 
+    pub fn compatible_region(&self) -> Option<&RegionConfig> {
+        match self.regions.as_slice() {
+            [config] if matches!(config.region, Region::Compatible(_)) => Some(config),
+            _ => None,
+        }
+    }
+
     pub fn visible_buckets(&self, config: &RegionConfig) -> impl Iterator<Item = &Bucket> {
-        let (region, enabled, discover) = (config.region, config.enabled, config.discover);
+        let (region, enabled, discover) = (config.region.clone(), config.enabled, config.discover);
         self.buckets
             .iter()
             .filter(move |b| enabled && b.region == region && (b.manual || discover))
@@ -43,7 +50,7 @@ impl CloudAccount {
         self.buckets
             .iter()
             .find(|b| b.name == name)
-            .map(|b| b.region)
+            .map(|b| b.region.clone())
     }
 
     pub fn config(&self, region: Region) -> Option<&RegionConfig> {
@@ -51,7 +58,7 @@ impl CloudAccount {
     }
 
     pub fn remember_bucket(&mut self, name: &str, region: Region) -> Result<(), &'static str> {
-        if !self.config(region).is_some_and(|c| c.enabled) {
+        if !self.config(region.clone()).is_some_and(|c| c.enabled) {
             return Err(crate::strings::REGION_DISABLED);
         }
         if let Some(bucket) = self.buckets.iter_mut().find(|b| b.name == name) {
@@ -403,13 +410,11 @@ impl Browser {
         }
     }
 
-    pub fn save_account(
-        &mut self,
+    fn account_name<'a>(
+        &self,
         existing: Option<AccountId>,
-        provider: Provider,
-        name: &str,
-        regions: &[Region],
-    ) -> Result<AccountId, &'static str> {
+        name: &'a str,
+    ) -> Result<&'a str, &'static str> {
         let name = name.trim();
         if name.is_empty() {
             return Err(crate::strings::MISSING_NAME);
@@ -422,21 +427,77 @@ impl Browser {
         {
             return Err(crate::strings::DUPLICATE_NAME);
         }
+        Ok(name)
+    }
+
+    pub fn save_compatible_account(
+        &mut self,
+        existing: Option<AccountId>,
+        name: &str,
+        endpoint: &str,
+        signing_region: &str,
+        discover: bool,
+    ) -> Result<AccountId, &'static str> {
+        let name = self.account_name(existing, name)?;
+        let endpoint = rummio_core::https_endpoint(endpoint)
+            .map_err(|_| crate::strings::INVALID_HTTPS_ENDPOINT)?;
+        let code = signing_region.trim();
+        if !rummio_core::valid_region_code(code, true) {
+            return Err(crate::strings::INVALID_SIGNING_REGION);
+        }
+        let region = Region::Compatible(code.to_owned().into());
+        let config = RegionConfig {
+            region: region.clone(),
+            enabled: true,
+            network: Network::Custom,
+            custom_endpoint: endpoint,
+            discover,
+        };
+        if let Some(id) = existing {
+            let account = &mut self.accounts[id.0];
+            let old = account
+                .compatible_region()
+                .ok_or(crate::strings::PROVIDER_LOCKED)?;
+            if old.custom_endpoint != config.custom_endpoint || old.region != region {
+                account.buckets.retain(|b| b.manual);
+                for bucket in &mut account.buckets {
+                    bucket.region = region.clone();
+                }
+            }
+            account.name = name.into();
+            account.regions = vec![config];
+            return Ok(id);
+        }
+        let id = AccountId(self.accounts.len());
+        let mut account = CloudAccount::new(name, Provider::S3, &[]);
+        account.regions.push(config);
+        self.accounts.push(account);
+        Ok(id)
+    }
+
+    pub fn save_account(
+        &mut self,
+        existing: Option<AccountId>,
+        provider: Provider,
+        name: &str,
+        regions: &[Region],
+    ) -> Result<AccountId, &'static str> {
+        let name = self.account_name(existing, name)?;
         if regions.is_empty() || regions.iter().any(|r| !provider.regions().contains(r)) {
             return Err(crate::strings::MISSING_REGION);
         }
         if let Some(id) = existing {
             let account = &mut self.accounts[id.0];
-            if account.provider != provider {
+            if account.provider != provider || account.compatible_region().is_some() {
                 return Err(crate::strings::PROVIDER_LOCKED);
             }
             account.name = name.into();
             for config in &mut account.regions {
                 config.enabled = regions.contains(&config.region);
             }
-            for &region in regions {
-                if account.config(region).is_none() {
-                    account.regions.push(RegionConfig::new(region));
+            for region in regions {
+                if account.config(region.clone()).is_none() {
+                    account.regions.push(RegionConfig::new(region.clone()));
                 }
             }
             return Ok(id);
@@ -456,9 +517,12 @@ impl Browser {
         discover: bool,
     ) -> Result<(), &'static str> {
         let account = &mut self.accounts[id.0];
+        if account.compatible_region().is_some() {
+            return Err(crate::strings::PROVIDER_LOCKED);
+        }
         let endpoint = endpoint.trim();
         if network
-            .default_host(account.provider, region.code)
+            .default_host(account.provider, region.code())
             .is_none()
             && (endpoint.is_empty()
                 || endpoint.chars().any(char::is_whitespace)

@@ -2,6 +2,33 @@ use super::*;
 use crate::strings;
 use gpui_kit::component::scroll::ScrollableElement;
 
+pub(super) struct CompatibleFields {
+    pub(super) endpoint: Entity<InputState>,
+    pub(super) region: Entity<InputState>,
+}
+
+impl CompatibleFields {
+    pub(super) fn new(
+        endpoint: &str,
+        region: &str,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Self {
+        Self {
+            endpoint: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("https://storage.example.com")
+                    .default_value(endpoint.to_owned())
+            }),
+            region: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("e.g. us-east-1 or auto")
+                    .default_value(region.to_owned())
+            }),
+        }
+    }
+}
+
 pub(super) struct CredentialFields {
     access_key: Entity<InputState>,
     secret: Entity<InputState>,
@@ -69,32 +96,47 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let p = self.colors;
-        let mut fields = col().flex_1().min_w_0().gap(px(14.));
         let providers = [
-            (Provider::Tos, "cloud", strings::VOLCENGINE_TOS),
-            (Provider::S3, "package", strings::AMAZON_S3),
+            (Provider::Tos, false, "cloud", strings::VOLCENGINE_TOS),
+            (Provider::S3, false, "package", strings::AMAZON_S3),
+            (Provider::S3, true, "database", strings::S3_COMPATIBLE),
         ];
+        let mut body = col().p(px(3.)).gap(px(18.));
+        let compatible = editor.compatible.is_some();
         if existing.is_none() {
-            fields = fields.child(row().gap(px(8.)).children(providers.map(
-                |(service, shape, caption)| {
-                    let selected = service == provider;
+            body = body.child(row().gap(px(8.)).children(providers.map(
+                |(service, custom, shape, caption)| {
+                    let selected = service == provider && compatible == custom;
                     self.choice(caption, selected)
                         .child(icon(shape, 16., if selected { p.blue } else { p.text }))
                         .child(caption)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(editor) = &mut this.editor
-                                && !selected
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if !selected
+                                && !this.saving
+                                && let Some(editor) = &mut this.editor
                             {
                                 editor.mode = Edit::Account(None, service);
-                                editor.regions = vec![service.regions()[0]];
+                                editor.compatible =
+                                    custom.then(|| CompatibleFields::new("", "", window, cx));
+                                editor.regions = if custom {
+                                    vec![]
+                                } else {
+                                    vec![service.regions()[0].clone()]
+                                };
+                                editor.discover = true;
                                 editor.error = None;
                                 cx.notify();
                             }
                         }))
                 },
             )));
-        } else {
-            let (_, shape, caption) = providers.into_iter().find(|v| v.0 == provider).unwrap();
+        }
+        let mut fields = col().flex_1().min_w_0().gap(px(14.));
+        if existing.is_some() {
+            let (_, _, shape, caption) = providers
+                .into_iter()
+                .find(|v| v.0 == provider && v.1 == compatible)
+                .unwrap();
             fields = fields.child(
                 row()
                     .gap(px(7.))
@@ -105,12 +147,82 @@ impl Workspace {
         }
         fields = fields.child(account_field(strings::ACCOUNT_NAME, &editor.field));
         fields = self.credential_fields(fields, editor, existing.is_some(), cx);
-        div()
-            .flex()
-            .p(px(3.))
-            .gap(px(24.))
-            .child(fields)
-            .child(self.account_regions(editor, provider, cx))
+        let connection = match &editor.compatible {
+            Some(inputs) => self.compatible_form(inputs, editor.discover, cx),
+            None => self.account_regions(editor, provider, cx),
+        };
+        body.child(
+            div().flex().gap(px(24.)).child(fields).child(
+                connection
+                    .w(px(316.))
+                    .flex_none()
+                    .pl(px(22.))
+                    .border_l_1()
+                    .border_color(p.edge),
+            ),
+        )
+    }
+
+    fn compatible_form(
+        &self,
+        fields: &CompatibleFields,
+        discover: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let p = self.colors;
+        let endpoint = fields.endpoint.clone();
+        let hint = |text: &'static str| {
+            div()
+                .text_size(px(12.))
+                .line_height(px(17.))
+                .text_color(p.quiet)
+                .child(text)
+        };
+        col()
+            .gap(px(14.))
+            .child(
+                col()
+                    .gap(px(5.))
+                    .child(
+                        account_field(strings::ENDPOINT, &fields.endpoint)
+                            .id("compatible-endpoint")
+                            .tooltip(move |w, cx| {
+                                let address = rummio_core::https_endpoint(&endpoint.read(cx).value())
+                                    .unwrap_or_else(|_| strings::INVALID_HTTPS_ENDPOINT.into());
+                                Tooltip::new(address).build(w, cx)
+                            }),
+                    )
+                    .child(hint(
+                        "Use the service’s HTTPS address without a bucket or path.",
+                    )),
+            )
+            .child(
+                col()
+                    .gap(px(5.))
+                    .child(account_field(strings::SIGNING_REGION, &fields.region))
+                    .child(hint(
+                        "Use your provider’s signing region. Changing it leaves the endpoint unchanged.",
+                    )),
+            )
+            .child(
+                col()
+                    .gap(px(5.))
+                    .child(
+                        row()
+                            .id("compatible-discover")
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .child(self.checkbox(discover))
+                            .child(strings::AUTO_DISCOVERY)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(editor) = &mut this.editor {
+                                    editor.discover ^= true;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(hint("Turn off if you can’t list buckets.")),
+            )
     }
 
     fn credential_fields(
@@ -264,11 +376,21 @@ impl Workspace {
         const GAP: f32 = 4.;
         const VISIBLE_ROWS: f32 = 6.;
         let mut choices = col().gap(px(GAP));
-        for &region in regions {
-            let selected = editor.regions.contains(&region);
+        for region in regions {
+            let selected = editor.regions.contains(region);
+            let saved = match editor.mode {
+                Edit::Account(Some(id), _) => self.browser.account(id).config(region.clone()),
+                _ => None,
+            };
+            let endpoint = saved
+                .map(|config| config.endpoint(provider))
+                .or_else(|| Network::Public.default_host(provider, region.code()));
             choices = choices.child(
                 row()
-                    .id(region.code)
+                    .id(region.code())
+                    .when_some(endpoint, |el, host| {
+                        el.tooltip(move |w, cx| Tooltip::new(host.clone()).build(w, cx))
+                    })
                     .flex_none()
                     .h(px(ROW_HEIGHT))
                     .px(px(10.))
@@ -280,15 +402,19 @@ impl Workspace {
                     .child(self.checkbox(selected))
                     .child(
                         col()
-                            .child(label(region.name).font_weight(FontWeight::MEDIUM))
-                            .child(label(region.code).text_color(p.quiet).text_size(px(11.5))),
+                            .child(label(region.name()).font_weight(FontWeight::MEDIUM))
+                            .child(
+                                label(region.code().to_owned())
+                                    .text_color(p.quiet)
+                                    .text_size(px(11.5)),
+                            ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(editor) = &mut this.editor {
                             if selected {
-                                editor.regions.retain(|r| *r != region);
+                                editor.regions.retain(|r| r != region);
                             } else {
-                                editor.regions.push(region);
+                                editor.regions.push(region.clone());
                             }
                             editor.error = None;
                             cx.notify();
@@ -297,11 +423,6 @@ impl Workspace {
             );
         }
         col()
-            .w(px(248.))
-            .flex_none()
-            .pl(px(22.))
-            .border_l_1()
-            .border_color(p.edge)
             .gap(px(10.))
             .child(
                 row()
@@ -335,7 +456,7 @@ impl Workspace {
             .when(checked, |el| el.child(icon("check", 12., rgb(0xffffff))))
     }
 
-    fn scope(&self, id: AccountId, region: Region) -> Div {
+    fn scope(&self, id: AccountId, region: &Region) -> Div {
         let p = self.colors;
         row()
             .gap(px(7.))
@@ -344,16 +465,18 @@ impl Workspace {
             .child(label(self.browser.account(id).name.clone()))
             .child(icon("chevron-right", 14., p.quiet))
             .child(
-                label(region.name)
+                label(region.name())
                     .flex_none()
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(
-                label(region.code)
-                    .text_size(px(12.))
-                    .flex_none()
-                    .text_color(p.quiet),
-            )
+            .when(matches!(region, Region::Preset { .. }), |el| {
+                el.child(
+                    label(region.code().to_owned())
+                        .text_size(px(12.))
+                        .flex_none()
+                        .text_color(p.quiet),
+                )
+            })
     }
 
     fn network_form(
@@ -377,7 +500,7 @@ impl Workspace {
         ];
         let mut body = col()
             .gap(px(10.))
-            .child(self.scope(id, region))
+            .child(self.scope(id, &region))
             .child(
                 label(crate::strings::NETWORK)
                     .font_weight(FontWeight::SEMIBOLD)
@@ -387,6 +510,7 @@ impl Workspace {
                 row()
                     .gap(px(8.))
                     .children(options.map(|(network, shape, caption)| {
+                        let region = region.clone();
                         let selected = editor.network == network;
                         self.choice(caption, selected)
                             .child(icon(shape, 15., if selected { p.blue } else { p.text }))
@@ -395,7 +519,7 @@ impl Workspace {
                                 if let Some(editor) = &mut this.editor {
                                     editor.network = network;
                                     editor.error = None;
-                                    if network.default_host(provider, region.code).is_none() {
+                                    if network.default_host(provider, region.code()).is_none() {
                                         editor
                                             .field
                                             .update(cx, |input, cx| input.focus(window, cx));
@@ -412,7 +536,7 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .mt(px(5.)),
             );
-        if let Some(endpoint) = editor.network.default_host(provider, region.code) {
+        if let Some(endpoint) = editor.network.default_host(provider, region.code()) {
             body = body.child(
                 row()
                     .h(px(34.))
@@ -470,7 +594,7 @@ impl Workspace {
 
     pub(super) fn dialog(&self, editor: &Editor, cx: &Context<Self>) -> Div {
         let p = self.colors;
-        let (title, button, body) = match editor.mode {
+        let (title, button, body) = match editor.mode.clone() {
             Edit::Catalog(form) => self.catalog_form(form, editor, cx),
             Edit::Agents => (
                 crate::strings::AGENT_ACCESS,
@@ -496,7 +620,7 @@ impl Workspace {
                 crate::strings::ADD_AND_OPEN,
                 col()
                     .gap(px(9.))
-                    .child(self.scope(id, region))
+                    .child(self.scope(id, &region))
                     .child(
                         label(crate::strings::BUCKET_NAME)
                             .mt(px(6.))

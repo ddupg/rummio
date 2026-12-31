@@ -13,11 +13,12 @@ impl CloudAccount {
             revision: self.revision,
             name: self.name.clone(),
             provider: self.provider,
+            s3_compatible: self.compatible_region().is_some(),
             regions: self
                 .regions
                 .iter()
                 .map(|r| rummio_core::Region {
-                    code: r.region.code.into(),
+                    code: r.region.code().into(),
                     enabled: r.enabled,
                     network: r.network,
                     custom_endpoint: r.custom_endpoint.clone(),
@@ -29,7 +30,7 @@ impl CloudAccount {
                 .iter()
                 .map(|b| rummio_core::Bucket {
                     name: b.name.clone(),
-                    region: b.region.code.into(),
+                    region: b.region.code().into(),
                     manual: b.manual,
                 })
                 .collect(),
@@ -38,11 +39,14 @@ impl CloudAccount {
 
     fn from_record(a: Account) -> Result<Self, String> {
         let lookup = |code: &str| {
+            if a.s3_compatible {
+                return Ok(Region::Compatible(code.to_owned().into()));
+            }
             a.provider
                 .regions()
                 .iter()
-                .copied()
-                .find(|r| r.code == code)
+                .find(|r| r.code() == code)
+                .cloned()
                 .ok_or_else(|| format!("{} {code}", strings::UNKNOWN_REGION))
         };
         let regions = a
@@ -179,10 +183,17 @@ impl Workspace {
         let value = editor.field.read(cx).value();
         let mut draft = self.browser.draft();
         let mut open = None;
-        let id = match editor.mode {
-            Edit::Account(existing, provider) => {
-                draft.save_account(existing, provider, &value, &editor.regions)?
-            }
+        let id = match editor.mode.clone() {
+            Edit::Account(existing, provider) => match &editor.compatible {
+                Some(fields) => draft.save_compatible_account(
+                    existing,
+                    &value,
+                    &fields.endpoint.read(cx).value(),
+                    &fields.region.read(cx).value(),
+                    editor.discover,
+                )?,
+                None => draft.save_account(existing, provider, &value, &editor.regions)?,
+            },
             Edit::Network(id, region) => {
                 draft.save_network(id, region, editor.network, &value, editor.discover)?;
                 id
@@ -628,6 +639,67 @@ impl Workspace {
 mod tests {
     use super::{Account, AccountId, Browser, Favorite, Location, Provider, restore_browser};
     use crate::regions::BEIJING;
+
+    #[test]
+    fn compatible_connection_restores_its_scope_and_rebinds_manual_buckets() {
+        let mut browser = Browser::default();
+        let save = |b: &mut Browser, id, host, code| {
+            b.save_compatible_account(id, "Lab", host, code, true)
+        };
+        for (host, code) in [
+            ("", "auto"),
+            ("http://lab.example", "auto"),
+            ("lab.example/bucket", "auto"),
+            ("lab.example", " "),
+            ("lab.example", "a/b"),
+        ] {
+            assert!(save(&mut browser, None, host, code).is_err());
+        }
+        assert!(browser.accounts.is_empty());
+        let id = save(&mut browser, None, "lab.example:9443", " lab_1.eu ").unwrap();
+        let region = browser
+            .account(id)
+            .compatible_region()
+            .unwrap()
+            .region
+            .clone();
+        browser.add_bucket(id, region.clone(), "manual").unwrap();
+        let mut record = browser.account(id).record();
+        record.buckets.push(rummio_core::Bucket {
+            name: "discovered".into(),
+            region: "lab_1.eu".into(),
+            manual: false,
+        });
+        let (mut restored, notice) = restore_browser(vec![record.clone()], vec![]).unwrap();
+        assert!(notice.is_none());
+        assert_eq!(restored.account(id).record(), record);
+        assert_eq!(
+            restored.region(&restored.current().unwrap().loc),
+            Some(region.clone())
+        );
+        assert!(
+            restored
+                .save_network(id, region, rummio_core::Network::Public, "", true)
+                .is_err()
+        );
+        let target = record.target("manual").unwrap();
+        assert_eq!(target.provider, Provider::S3);
+        assert_eq!(target.region, "lab_1.eu");
+        assert_eq!(target.endpoint, "https://lab.example:9443");
+
+        save(&mut restored, Some(id), &target.endpoint, "us-east-1").unwrap();
+        let changed = restored.account(id).record();
+        assert!(changed.s3_compatible);
+        assert!(changed.target("discovered").is_err());
+        let manual = changed.target("manual").unwrap();
+        assert_eq!(manual.region, "us-east-1");
+        assert_eq!(manual.endpoint, target.endpoint);
+        assert!(
+            restored
+                .save_account(Some(id), Provider::S3, "Lab", &[crate::regions::OREGON])
+                .is_err()
+        );
+    }
 
     #[test]
     fn restore_distinguishes_unreadable_accounts_from_first_launch() {

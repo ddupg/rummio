@@ -1,13 +1,34 @@
 use crate::browser::Provider;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Region {
-    pub code: &'static str,
-    pub name: &'static str,
+use gpui_kit::SharedString;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Region {
+    Preset {
+        code: &'static str,
+        name: &'static str,
+    },
+    Compatible(SharedString),
+}
+
+impl Region {
+    pub fn code(&self) -> &str {
+        match self {
+            Self::Preset { code, .. } => code,
+            Self::Compatible(code) => code,
+        }
+    }
+
+    pub fn name(&self) -> SharedString {
+        match self {
+            Self::Preset { name, .. } => (*name).into(),
+            Self::Compatible(code) => code.clone(),
+        }
+    }
 }
 
 const fn region(code: &'static str, name: &'static str) -> Region {
-    Region { code, name }
+    Region::Preset { code, name }
 }
 pub const BEIJING: Region = region("cn-beijing", "Beijing");
 pub const SHANGHAI: Region = region("cn-shanghai", "Shanghai");
@@ -94,7 +115,7 @@ impl RegionConfig {
 
     pub fn endpoint(&self, provider: Provider) -> String {
         self.network
-            .default_host(provider, self.region.code)
+            .default_host(provider, self.region.code())
             .unwrap_or_else(|| self.custom_endpoint.clone())
     }
 }

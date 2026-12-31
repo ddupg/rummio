@@ -91,6 +91,14 @@ impl Network {
     }
 }
 
+pub fn valid_region_code(code: &str, s3_compatible: bool) -> bool {
+    !code.is_empty()
+        && !code.contains("..")
+        && code.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || b == b'-' || (s3_compatible && matches!(b, b'_' | b'.'))
+        })
+}
+
 impl Region {
     pub fn endpoint(&self, provider: Provider) -> Result<String, Error> {
         Ok(https_endpoint(
@@ -115,6 +123,9 @@ pub struct Account {
     pub revision: i64,
     pub name: String,
     pub provider: Provider,
+    /// A single S3 endpoint whose signing region need not be an AWS region.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub s3_compatible: bool,
     pub regions: Vec<Region>,
     pub buckets: Vec<Bucket>,
 }
@@ -126,6 +137,7 @@ impl Account {
             revision: 0,
             name,
             provider,
+            s3_compatible: false,
             regions: vec![],
             buckets: vec![],
         }
@@ -138,15 +150,16 @@ impl Account {
         {
             return Err(Error::InvalidAccount);
         }
+        if self.s3_compatible
+            && (self.provider != Provider::S3
+                || self.regions.len() != 1
+                || self.regions[0].network != Network::Custom)
+        {
+            return Err(Error::InvalidAccount);
+        }
         let mut seen = std::collections::HashSet::new();
         for r in &self.regions {
-            if !seen.insert(&r.code)
-                || r.code.is_empty()
-                || !r
-                    .code
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            {
+            if !seen.insert(&r.code) || !valid_region_code(&r.code, self.s3_compatible) {
                 return Err(Error::InvalidAccount);
             }
             r.endpoint(self.provider)?;

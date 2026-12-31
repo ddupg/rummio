@@ -37,9 +37,13 @@ impl Workspace {
                                 .font_weight(FontWeight::SEMIBOLD),
                         )
                         .child(
-                            label(self.browser.region(&tab.loc).map_or("—", |r| r.code))
-                                .text_size(px(12.))
-                                .text_color(p.quiet),
+                            label(
+                                self.browser
+                                    .region(&tab.loc)
+                                    .map_or_else(|| "—".to_string(), |r| r.code().to_owned()),
+                            )
+                            .text_size(px(12.))
+                            .text_color(p.quiet),
                         )
                         .on_click(Self::click(Command::Focus(i), cx)),
                 )
