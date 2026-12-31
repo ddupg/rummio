@@ -10,11 +10,12 @@ mod inspector;
 mod pane;
 #[cfg(feature = "parquet")]
 mod preview;
+mod start;
 mod style;
 
 use crate::{
     browser::{AccountId, Browser, Column, Location, Provider},
-    sample::Listing,
+    listing::Listing,
 };
 use gpui_kit::{
     component::{
@@ -70,6 +71,7 @@ pub struct Workspace {
     editor: Option<Editor>,
     details: bool,
     cloud: Option<rummio_core::Client>,
+    load_error: Option<String>,
     saving: bool,
     catalog: Vec<rummio_core::catalog::Entry>,
     closed_groups: HashSet<rummio_core::catalog::Node>,
@@ -88,6 +90,7 @@ enum Command {
     Focus(usize),
     Close(usize),
     New,
+    RetryLoad,
     AddAccount,
     Agents,
     Catalog(catalog::Form),
@@ -137,7 +140,7 @@ impl Workspace {
             Self::measure(window, cx);
         }
         Self {
-            browser: Browser::new(),
+            browser: Browser::default(),
             focus,
             sidebar: true,
             inspector: true,
@@ -148,6 +151,7 @@ impl Workspace {
             editor: None,
             details: false,
             cloud: None,
+            load_error: None,
             saving: false,
             grants: vec![],
             catalog: vec![],
@@ -163,15 +167,22 @@ impl Workspace {
     }
 
     fn edit(&mut self, mode: Edit, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = self.browser.current();
         let mut regions = vec![];
         let mut network = Network::Public;
         let mut discover = true;
         let (value, hint) = match mode {
             Edit::Catalog(form) => (self.catalog_value(form), "group/name"),
             Edit::Agents => (String::new(), crate::strings::AGENT_NAME),
-            Edit::Filter => (tab.filter.clone(), crate::strings::FILTER_THIS_FOLDER),
-            Edit::Path => (self.browser.uri(&tab.loc), crate::strings::PATH_HINT),
+            Edit::Filter | Edit::Path => {
+                let Some(tab) = self.browser.current() else {
+                    return;
+                };
+                if mode == Edit::Filter {
+                    (tab.filter.clone(), crate::strings::FILTER_THIS_FOLDER)
+                } else {
+                    (self.browser.uri(&tab.loc), crate::strings::PATH_HINT)
+                }
+            }
             Edit::Account(existing, provider) => {
                 let name = if let Some(id) = existing {
                     let account = self.browser.account(id);
@@ -216,10 +227,10 @@ impl Workspace {
             match event {
                 InputEvent::Change => {
                     editor.error = None;
-                    if editor.mode == Edit::Filter {
-                        this.browser
-                            .current_mut()
-                            .filter(field.read(cx).value().to_string());
+                    if editor.mode == Edit::Filter
+                        && let Some(tab) = this.browser.current_mut()
+                    {
+                        tab.filter(field.read(cx).value().to_string());
                     }
                 }
                 InputEvent::PressEnter { .. } => this.submit(window, cx),
@@ -234,21 +245,16 @@ impl Workspace {
             });
         }
         let secrets = match mode {
-            Edit::Account(existing, _)
-                if existing.is_none_or(|id| self.browser.account(id).binding.is_some()) =>
-            {
-                Some(std::array::from_fn(|_| {
-                    cx.new(|cx| InputState::new(window, cx).masked(true))
-                }))
-            }
+            Edit::Account(..) => Some(std::array::from_fn(|_| {
+                cx.new(|cx| InputState::new(window, cx).masked(true))
+            })),
             _ => None,
         };
         self.editor = Some(Editor {
             preview_access: false,
             secrets,
-            prefix: matches!(mode, Edit::Bucket(..)).then(|| {
-                cx.new(|cx| InputState::new(window, cx).placeholder("datasets/training/"))
-            }),
+            prefix: matches!(mode, Edit::Bucket(..))
+                .then(|| cx.new(|cx| InputState::new(window, cx).placeholder("e.g. data/2026/"))),
             mode,
             field,
             regions,
@@ -300,28 +306,26 @@ impl Workspace {
             }
             return;
         }
-        #[cfg(feature = "parquet")]
-        if matches!(cmd, Cancel) && self.browser.current_mut().detecting.take().is_some() {
-            cx.notify();
-            return;
-        }
         if matches!(cmd, Cancel)
-            && self.editor.is_none()
-            && !self.details
-            && self.browser.current().request.is_some()
+            && let Some(tab) = self.browser.current_mut()
         {
-            let tab = self.browser.current_mut();
-            tab.loader = None;
-            tab.fail(crate::strings::CANCELLED.into());
-            cx.notify();
-            return;
-        }
-        if matches!(cmd, Cancel)
-            && !self.details
-            && self.editor.as_ref().is_none_or(|e| e.mode == Edit::Filter)
-            && !self.browser.current().filter.is_empty()
-        {
-            self.browser.current_mut().filter(String::new());
+            #[cfg(feature = "parquet")]
+            if tab.detecting.take().is_some() {
+                cx.notify();
+                return;
+            }
+            if self.editor.is_none() && !self.details && tab.request.is_some() {
+                tab.loader = None;
+                tab.fail(crate::strings::CANCELLED.into());
+                cx.notify();
+                return;
+            }
+            if !self.details
+                && self.editor.as_ref().is_none_or(|e| e.mode == Edit::Filter)
+                && !tab.filter.is_empty()
+            {
+                tab.filter(String::new());
+            }
         }
         self.editor = None;
         self.focus.focus(window, cx);
@@ -336,27 +340,43 @@ impl Workspace {
         match cmd {
             Focus(i) => browser.focus(i),
             Close(i) => {
-                if browser.tabs.len() == 1 {
+                if browser.tabs.len() <= 1 {
                     window.remove_window()
                 } else {
                     browser.close(i)
                 }
             }
-            New => browser.add(browser.current().loc.clone()),
+            New => {
+                if let Some(tab) = browser.current() {
+                    browser.add(tab.loc.clone());
+                }
+            }
             Catalog(form) => self.edit(Edit::Catalog(form), window, cx),
             OpenTable(id) => self.open_table(id, cx),
             Agents => {
                 self.edit(Edit::Agents, window, cx);
                 self.load_grants(cx);
             }
-            AddAccount => self.edit(Edit::Account(None, Provider::Tos), window, cx),
+            RetryLoad => {
+                self.load_error = None;
+                Self::initialize(cx);
+            }
+            AddAccount => {
+                if self.cloud.is_some() {
+                    self.edit(Edit::Account(None, Provider::Tos), window, cx);
+                }
+            }
             Discover(id) => self.discover(id, cx),
             Properties => self.inspect(cx),
             #[cfg(feature = "parquet")]
             Detect => self.detect(None, window, cx),
             #[cfg(feature = "parquet")]
             Preview => self.show_preview(Default::default(), cx),
-            More => browser.current_mut().advance(),
+            More => {
+                if let Some(tab) = browser.current_mut() {
+                    tab.advance();
+                }
+            }
             Dismiss => self.notice = None,
             ManageAccount(id) => {
                 let provider = browser.account(id).provider;
@@ -397,15 +417,15 @@ impl Workspace {
             }
             History(i, next) => {
                 browser.focus(i);
-                browser.current_mut().history(next);
+                browser.tabs[i].history(next);
             }
             Refresh(i) => {
                 browser.focus(i);
-                browser.current_mut().refresh();
+                browser.tabs[i].refresh();
             }
             Sort(i, col) => {
                 browser.focus(i);
-                browser.current_mut().sort_by(col);
+                browser.tabs[i].sort_by(col);
             }
             BeginEdit(i, mode) => {
                 browser.focus(i);
@@ -413,7 +433,7 @@ impl Workspace {
             }
             Navigate(i, loc) => {
                 browser.focus(i);
-                browser.current_mut().navigate(loc);
+                browser.tabs[i].navigate(loc);
             }
             Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Details | Cancel => {}
@@ -422,7 +442,9 @@ impl Workspace {
     }
 
     fn enter(&mut self) {
-        let tab = self.browser.current_mut();
+        let Some(tab) = self.browser.current_mut() else {
+            return;
+        };
         if let Some(entry) = tab.selected.as_ref() {
             if entry.folder() {
                 let mut loc = tab.loc.clone();
@@ -456,22 +478,26 @@ impl Workspace {
             Command::Cancel
         } else if event.keystroke.modifiers.platform {
             match key {
+                "n" => Command::AddAccount,
+                "w" => Command::Close(i),
+                _ if self.browser.tabs.is_empty() => return,
                 "d" => Command::Split,
                 "i" => Command::Inspector,
                 "r" => Command::Refresh(i),
                 "l" => Command::BeginEdit(i, Edit::Path),
                 "f" => Command::BeginEdit(i, Edit::Filter),
-                "n" => Command::AddAccount,
                 "t" => Command::New,
-                "w" => Command::Close(i),
                 "[" => Command::History(i, false),
                 "]" => Command::History(i, true),
                 _ => return,
             }
         } else if self.editor.is_none() {
+            let Some(tab) = self.browser.current_mut() else {
+                return;
+            };
             match key {
-                "up" => self.browser.current_mut().step(-1),
-                "down" => self.browser.current_mut().step(1),
+                "up" => tab.step(-1),
+                "down" => tab.step(1),
                 "enter" => self.enter(),
                 _ => return,
             }
@@ -555,27 +581,46 @@ impl Render for Workspace {
         self.colors = Palette::new(cx.theme().is_dark());
         let p = self.colors;
         let width = f32::from(window.viewport_size().width);
-        let side = if !self.sidebar {
+        let show_sidebar = self.sidebar && !self.browser.accounts.is_empty();
+        let side = if !show_sidebar {
             0.
         } else if width <= 1280. {
             226.
         } else {
             244.
         };
-        let info = if !self.inspector {
-            0.
-        } else if width <= 1280. {
-            245.
+        let content = if let Some(tab) = self.browser.current() {
+            let info = if !self.inspector {
+                0.
+            } else if width <= 1280. {
+                245.
+            } else {
+                266.
+            };
+            let pane_width =
+                (width - side - info) / if self.browser.pair.is_some() { 2. } else { 1. };
+            let panes = if let Some([left, right]) = self.browser.pair {
+                row()
+                    .child(self.pane(left, pane_width, false, cx))
+                    .child(self.pane(right, pane_width, true, cx))
+            } else {
+                row().child(self.pane(self.browser.active, pane_width, true, cx))
+            };
+            col()
+                .flex_1()
+                .h_full()
+                .min_w_0()
+                .child(self.tabs(cx))
+                .child(
+                    row()
+                        .flex_1()
+                        .min_h_0()
+                        .child(panes.flex_1().min_w_0().h_full())
+                        .when(self.inspector, |el| el.child(self.inspector(tab, info, cx))),
+                )
+                .child(self.footer(tab, cx))
         } else {
-            266.
-        };
-        let pane_width = (width - side - info) / if self.browser.pair.is_some() { 2. } else { 1. };
-        let panes = if let Some([left, right]) = self.browser.pair {
-            row()
-                .child(self.pane(left, pane_width, false, cx))
-                .child(self.pane(right, pane_width, true, cx))
-        } else {
-            row().child(self.pane(self.browser.active, pane_width, true, cx))
+            self.start(cx)
         };
         #[cfg(feature = "parquet")]
         let overlay = self
@@ -593,22 +638,8 @@ impl Render for Workspace {
             .line_height(px(18.))
             .text_color(p.ink)
             .bg(p.paper)
-            .when(self.sidebar, |el| el.child(self.sidebar(side, cx)))
-            .child(
-                col()
-                    .flex_1()
-                    .h_full()
-                    .min_w_0()
-                    .child(self.tabs(cx))
-                    .child(
-                        row()
-                            .flex_1()
-                            .min_h_0()
-                            .child(panes.flex_1().min_w_0().h_full())
-                            .when(self.inspector, |el| el.child(self.inspector(info, cx))),
-                    )
-                    .child(self.footer(cx)),
-            )
+            .when(show_sidebar, |el| el.child(self.sidebar(side, cx)))
+            .child(content)
             .when_some(self.notice.clone(), |el, error| {
                 el.child(
                     row()

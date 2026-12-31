@@ -142,10 +142,8 @@ impl Workspace {
                 .overflow_y_scroll()
                 .child(choices),
         );
-        let note = if editor.secrets.is_some() && existing.is_some() {
+        let note = if existing.is_some() {
             crate::strings::KEEP_CREDENTIALS
-        } else if existing.is_some() {
-            crate::strings::HIDE_REGION_HINT
         } else {
             crate::strings::KEYCHAIN_HINT
         };
@@ -271,11 +269,6 @@ impl Workspace {
         } else {
             body = body.child(Input::new(&editor.field));
         }
-        let hint = if account.list_denied {
-            crate::strings::MANUAL_ONLY
-        } else {
-            crate::strings::DISCOVERY_HINT
-        };
         body.child(
             row()
                 .id("discover")
@@ -284,23 +277,26 @@ impl Workspace {
                 .pt(px(15.))
                 .border_t_1()
                 .border_color(p.edge)
-                .child(self.checkbox(editor.discover && !account.list_denied))
+                .child(self.checkbox(editor.discover))
                 .child(
                     col()
                         .gap(px(2.))
                         .child(
                             label(crate::strings::AUTO_DISCOVERY).font_weight(FontWeight::MEDIUM),
                         )
-                        .child(label(hint).text_size(px(12.)).text_color(p.quiet)),
+                        .child(
+                            label(crate::strings::DISCOVERY_HINT)
+                                .text_size(px(12.))
+                                .text_color(p.quiet),
+                        ),
                 )
-                .when(!account.list_denied, |el| {
-                    el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(editor) = &mut this.editor {
-                            editor.discover ^= true;
-                            cx.notify();
-                        }
-                    }))
-                }),
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(editor) = &mut this.editor {
+                        editor.discover ^= true;
+                        cx.notify();
+                    }
+                })),
         )
     }
 
@@ -412,23 +408,28 @@ impl Workspace {
                                     .child(crate::strings::CANCEL)
                                     .on_click(Self::click(Command::Cancel, cx)),
                             )
-                            .child(
-                                center()
-                                    .id("submit")
-                                    .h(px(32.))
-                                    .px(px(16.))
-                                    .bg(p.select)
-                                    .rounded(px(7.))
-                                    .cursor_pointer()
-                                    .text_color(white())
-                                    .child(if self.saving {
-                                        crate::strings::SAVING
-                                    } else {
-                                        button
-                                    })
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.submit(window, cx)),
-                                    ),
+                            .when(
+                                editor.mode != Edit::Agents || self.browser.current().is_some(),
+                                |el| {
+                                    el.child(
+                                        center()
+                                            .id("submit")
+                                            .h(px(32.))
+                                            .px(px(16.))
+                                            .bg(p.select)
+                                            .rounded(px(7.))
+                                            .cursor_pointer()
+                                            .text_color(white())
+                                            .child(if self.saving {
+                                                crate::strings::SAVING
+                                            } else {
+                                                button
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.submit(window, cx)
+                                            })),
+                                    )
+                                },
                             ),
                     ),
             )

@@ -95,7 +95,11 @@ impl Workspace {
                     ),
             );
         }
-        if self.catalog.is_empty() {
+        if self.catalog.is_empty()
+            && cfg!(feature = "parquet")
+            && self.browser.current().is_some()
+            && self.inspector
+        {
             tree = tree.child(
                 div()
                     .pl(px(10.))
@@ -313,14 +317,13 @@ impl Workspace {
         #[cfg(feature = "parquet")]
         if t.format.available() {
             let mut source = t.source.clone();
-            if let Some((_, revision)) = self
+            if let Some(account) = self
                 .browser
                 .accounts
                 .iter()
-                .filter_map(|a| a.binding.as_ref())
-                .find(|(id, _)| id == &source.account)
+                .find(|a| a.id == source.account)
             {
-                source.revision = *revision;
+                source.revision = account.revision;
             }
             let target = cloud::Target {
                 source,

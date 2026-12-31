@@ -12,13 +12,11 @@ icon_assets!(
         ArrowUpRight,
         Cloud,
         Columns2,
-        Command,
         Database,
         KeyRound,
         LockKeyhole,
         Package,
         SlidersHorizontal,
-        Table,
         X
     ]
 );

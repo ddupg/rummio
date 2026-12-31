@@ -41,12 +41,10 @@ impl Palette {
 }
 
 pub fn accent(account: AccountId) -> Rgba {
-    rgb(match account {
-        AccountId::DEV => 0x237cf3,
-        AccountId::PRODUCTION => 0x9762e7,
-        AccountId::ARCHIVE => 0xdd8519,
-        AccountId(i) => [0x139d87, 0xcc627e, 0x5475bd, 0xad794f][(i - 3) % 4],
-    })
+    const COLORS: [u32; 7] = [
+        0x139d87, 0xcc627e, 0x5475bd, 0xad794f, 0x237cf3, 0x9762e7, 0xdd8519,
+    ];
+    rgb(COLORS[account.0 % COLORS.len()])
 }
 
 pub fn dot(account: AccountId) -> Div {
@@ -55,6 +53,20 @@ pub fn dot(account: AccountId) -> Div {
         .size(px(8.))
         .rounded_full()
         .bg(accent(account))
+}
+
+pub fn title_drag_area() -> Div {
+    div()
+        .flex_1()
+        .h_full()
+        .window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, |e, w, _| {
+            if e.click_count == 2 {
+                w.zoom_window()
+            } else {
+                w.start_window_move()
+            }
+        })
 }
 
 pub fn row() -> Div {
@@ -80,7 +92,7 @@ pub fn icon(name: &'static str, width: f32, color: Rgba) -> Svg {
 
 // Rasterize each vector once at the inspector resolution for both sizes.
 pub fn glyph(kind: &str, large: bool) -> impl IntoElement {
-    static ICONS: LazyLock<[Arc<Image>; 8]> = LazyLock::new(|| {
+    static ICONS: LazyLock<[Arc<Image>; 5]> = LazyLock::new(|| {
         [
             vector(
                 r##"<defs><linearGradient id="face" x2="0" y2="1"><stop stop-color="#7dd1ff"/><stop offset="1" stop-color="#37a1f7"/></linearGradient></defs>
@@ -94,13 +106,6 @@ pub fn glyph(kind: &str, large: bool) -> impl IntoElement {
         <path fill="#af92ff" stroke="#fff" stroke-width=".75" d="m1 8 11 6 11-6-11-6Z"/>"##,
             ),
             document("#0cad87", "M6.6 10h3v8h-3zm4-2h3v10h-3zm4 4h3v6h-3z", true),
-            document(
-                "#e18620",
-                "M10.4 8q-3 0-3 3Q7.4 13 6 13q1.4 0 1.4 2 0 3 3 3M13.6 8q3 0 3 3 0 2 1.4 2-1.4 0-1.4 2 0 3-3 3",
-                false,
-            ),
-            document("#3186e1", "M6 9h12v9H6ZM6 13h12m-8-4v9", false),
-            document("#eb557f", "M9 8v10l8-5z", true),
             document("#73849d", "M7 10h10M7 14h10M7 18h6", false),
             document("#148cbe", "M5 14l5-6 3 3 2-1 4 4zm1 2h12l-7 4z", true),
         ]
@@ -108,12 +113,9 @@ pub fn glyph(kind: &str, large: bool) -> impl IntoElement {
     let i = match kind {
         crate::strings::FOLDER => 0,
         "Lance" => 1,
-        "Iceberg" => 7,
+        "Iceberg" => 4,
         "Parquet" => 2,
-        "JSON" => 3,
-        "CSV" => 4,
-        "MP4" => 5,
-        _ => 6,
+        _ => 3,
     };
     img(ICONS[i].clone())
         .size(px(if large { 94. } else { 21. }))
