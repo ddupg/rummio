@@ -73,6 +73,10 @@ impl State {
              CREATE TABLE IF NOT EXISTS account_secrets(
                 account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, sealed BLOB NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS account_key_ids(
+                account TEXT PRIMARY KEY REFERENCES account_secrets(account) ON DELETE CASCADE,
+                credential_ref TEXT NOT NULL, access_key_id TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS favorites(
                 account TEXT NOT NULL, bucket TEXT NOT NULL, prefix TEXT NOT NULL,
                 PRIMARY KEY(account,bucket,prefix)
@@ -103,20 +107,25 @@ impl State {
     }
 
     pub(super) fn resolve(&self, source: &Source) -> Result<(Account, String), Error> {
+        self.resolve_account(&source.account, source.revision)
+    }
+
+    pub(super) fn resolve_account(
+        &self,
+        id: &str,
+        revision: i64,
+    ) -> Result<(Account, String), Error> {
         let (config, key): (String, String) = self
             .db()?
             .query_row(
                 "SELECT config,credential_ref FROM accounts WHERE id=?1 AND revision=?2",
-                params![source.account, source.revision],
+                params![id, revision],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?
             .ok_or(Error::Stale)?;
         let account: Account = serde_json::from_str(&config).map_err(|_| Error::InvalidAccount)?;
-        if account.id != source.account
-            || account.revision != source.revision
-            || !key.starts_with(&format!("{}/", source.account))
-        {
+        if account.id != id || account.revision != revision || !key.starts_with(&format!("{id}/")) {
             return Err(Error::Stale);
         }
         account.validate()?;
@@ -191,6 +200,41 @@ impl State {
         Ok(account)
     }
 
+    // This display copy is never used for authentication. Match the credential
+    // reference as well as the account in case an older build rotated the keys.
+    fn cache_key_id(db: &Connection, key: &str, access_key_id: &str) -> Result<(), Error> {
+        if db.execute(
+            "INSERT INTO account_key_ids(account,credential_ref,access_key_id)
+             SELECT id,credential_ref,?2 FROM accounts WHERE credential_ref=?1
+             ON CONFLICT(account) DO UPDATE SET credential_ref=excluded.credential_ref,
+                                                access_key_id=excluded.access_key_id",
+            params![key, access_key_id],
+        )? != 1
+        {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+
+    pub(super) fn access_key_id(&self, id: String, revision: i64) -> Result<String, Error> {
+        let (account, key) = self.resolve_account(&id, revision)?;
+        let db = self.db()?;
+        if let Some(value) = db
+            .query_row(
+                "SELECT access_key_id FROM account_key_ids WHERE account=?1 AND credential_ref=?2",
+                params![account.id, key],
+                |row| row.get(0),
+            )
+            .optional()?
+        {
+            return Ok(value);
+        }
+        // Only opening settings for a legacy account requires an unlock.
+        let credentials = self.credentials_for(&account, &key)?;
+        Self::cache_key_id(&db, &key, credentials.access_key_id())?;
+        Ok(credentials.access_key_id().to_owned())
+    }
+
     pub(super) fn credentials_for(
         &self,
         account: &Account,
@@ -255,11 +299,11 @@ impl State {
         }
         account.revision += 1;
         let config = serde_json::to_string(&account).map_err(|_| Error::InvalidAccount)?;
-        let (key, sealed) = if let Some(secret) = credentials {
+        let (key, replacement) = if let Some(secret) = credentials {
             let key = format!("{}/{}", account.id, uuid::Uuid::new_v4());
             let data = Zeroizing::new(serde_json::to_vec(&secret).map_err(|_| Error::Credentials)?);
             let sealed = self.seal(&key, &data)?;
-            (key, Some(sealed))
+            (key, Some((sealed, secret.access_key_id().to_owned())))
         } else {
             (previous.clone().ok_or(Error::Credentials)?, None)
         };
@@ -272,12 +316,13 @@ impl State {
         if changed != 1 {
             return Err(Error::Stale);
         }
-        if let Some(sealed) = sealed {
+        if let Some((sealed, access_key_id)) = replacement {
             tx.execute(
                 "INSERT INTO account_secrets(account,sealed) VALUES(?1,?2)
                  ON CONFLICT(account) DO UPDATE SET sealed=excluded.sealed",
                 params![account.id, sealed],
             )?;
+            Self::cache_key_id(&tx, &key, &access_key_id)?;
         }
         tx.commit()?;
         Ok(account)
@@ -413,6 +458,13 @@ mod tests {
         let b = state.save(account("second"), Some(example())).unwrap();
         let desktop = crate::Client::new(open());
         desktop.accounts().await.unwrap();
+        assert_eq!(
+            desktop
+                .access_key_id(a.id.clone(), a.revision)
+                .await
+                .unwrap(),
+            "test"
+        );
         desktop.favorites().await.unwrap();
         desktop.catalog().await.unwrap();
         assert_eq!(vault.reads.load(Ordering::Relaxed), 0);
@@ -489,6 +541,15 @@ mod tests {
         }
         let restarted = open();
         let before = vault.reads.load(Ordering::Relaxed);
+        for account in restarted.accounts().unwrap() {
+            assert_eq!(
+                restarted
+                    .access_key_id(account.id, account.revision)
+                    .unwrap(),
+                "test"
+            );
+        }
+        assert_eq!(vault.reads.load(Ordering::Relaxed), before);
         assert_eq!(restarted.import_keychain_accounts(&names).unwrap(), 0);
         for key in &keys {
             assert!(restarted.credentials(key).unwrap() == example());
@@ -533,6 +594,69 @@ mod tests {
         *vault.items.lock().unwrap() = keys;
         client.store(source, Default::default()).await.unwrap();
         assert_eq!(vault.reads.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn legacy_key_id_is_cached_on_demand_and_follows_credential_rotation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Arc::new(FakeVault::default());
+        let open = || State::open(tmp.path().join("db"), vault.clone()).unwrap();
+        let state = open();
+        let mut a = state.save(account("first"), Some(example())).unwrap();
+        state
+            .db()
+            .unwrap()
+            .execute("DROP TABLE account_key_ids", [])
+            .unwrap();
+        let restarted = open();
+        restarted.accounts().unwrap();
+        assert_eq!(vault.reads.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            restarted.access_key_id(a.id.clone(), a.revision).unwrap(),
+            "test"
+        );
+        assert_eq!(vault.reads.load(Ordering::Relaxed), 1);
+
+        a.name = "renamed".into();
+        let a = open().save(a, None).unwrap();
+        assert_eq!(
+            open().access_key_id(a.id.clone(), a.revision).unwrap(),
+            "test"
+        );
+        let rotated =
+            Credentials::new("new-id".into(), "new-secret".into(), "new-token".into()).unwrap();
+        let updated = state.save(a.clone(), Some(rotated)).unwrap();
+        assert!(matches!(
+            open().access_key_id(a.id, a.revision),
+            Err(Error::Stale)
+        ));
+        assert_eq!(
+            open()
+                .access_key_id(updated.id.clone(), updated.revision)
+                .unwrap(),
+            "new-id"
+        );
+        assert_eq!(vault.reads.load(Ordering::Relaxed), 1);
+
+        // A rotation by an older build would leave the previous display copy behind.
+        state
+            .db()
+            .unwrap()
+            .execute(
+                "UPDATE account_key_ids SET credential_ref='old', access_key_id='old-id'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            open().access_key_id(updated.id, updated.revision).unwrap(),
+            "new-id"
+        );
+        assert_eq!(vault.reads.load(Ordering::Relaxed), 2);
+
+        let bytes = std::fs::read(tmp.path().join("db")).unwrap();
+        let contents = String::from_utf8_lossy(&bytes);
+        assert!(contents.contains("new-id"));
+        assert!(!contents.contains("new-secret") && !contents.contains("new-token"));
     }
 
     #[test]

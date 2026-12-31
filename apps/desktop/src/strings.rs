@@ -69,7 +69,6 @@ pub const PUBLIC: &str = "Public";
 pub const QUIT_RUMMIO: &str = "Quit Rummio";
 pub const REFRESH: &str = "Refresh  ⌘R";
 pub const REGION: &str = "Region";
-pub const REGIONS_HINT: &str = "Select one or more";
 pub const REGION_DISABLED: &str = "Enable this region first.";
 pub const REGION_SETTINGS: &str = "Region settings";
 pub const RETRY: &str = "Retry";
@@ -93,9 +92,14 @@ pub fn selection(count: usize, selected: bool) -> String {
     format!("{count} {noun}{suffix}")
 }
 
-pub const SESSION_TOKEN: &str = "Session token (optional)";
-pub const KEEP_CREDENTIALS: &str = "Leave all key fields blank to keep the current credentials.";
-pub const KEYCHAIN_HINT: &str = "Credentials are encrypted locally with a key in macOS Keychain.";
+pub const USE_SESSION_TOKEN: &str = "Use a session token";
+pub const SESSION_TOKEN: &str = "Session token";
+pub const TOKEN_REQUIRED: &str = "Enter a session token or uncheck “Use a session token”.";
+pub const REPLACE_CREDENTIALS: &str = "Replace credentials";
+pub const KEEP_CREDENTIALS: &str = "Keep current credentials";
+pub const COPY_ACCESS_KEY_ID: &str = "Copy access key ID";
+pub const LOADING_KEY: &str = "Loading access key ID…";
+pub const KEYCHAIN_HINT: &str = "Key IDs are visible. Secret keys and tokens are encrypted.";
 pub const STATE_UNAVAILABLE: &str = "Account storage is unavailable.";
 pub const SAVING: &str = "Saving…";
 pub const LOADING: &str = "Loading…  Cancel  Esc";

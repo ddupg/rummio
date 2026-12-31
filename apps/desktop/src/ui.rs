@@ -54,7 +54,8 @@ struct Editor {
     discover: bool,
     error: Option<String>,
     preview_access: bool,
-    secrets: Option<[Entity<InputState>; 3]>,
+    credentials: Option<settings::CredentialFields>,
+    saved_key: Option<Result<String, String>>,
     prefix: Option<Entity<InputState>>,
     _events: Subscription,
 }
@@ -244,15 +245,15 @@ impl Workspace {
                 input.select_all(window, cx);
             });
         }
-        let secrets = match mode {
-            Edit::Account(..) => Some(std::array::from_fn(|_| {
-                cx.new(|cx| InputState::new(window, cx).masked(true))
-            })),
-            _ => None,
-        };
+        let credentials = matches!(mode, Edit::Account(None, _))
+            .then(|| settings::CredentialFields::new(String::new(), window, cx));
+        if let Edit::Account(Some(id), _) = mode {
+            self.load_access_key_id(id, field.entity_id(), cx);
+        }
         self.editor = Some(Editor {
             preview_access: false,
-            secrets,
+            credentials,
+            saved_key: None,
             prefix: matches!(mode, Edit::Bucket(..))
                 .then(|| cx.new(|cx| InputState::new(window, cx).placeholder("e.g. data/2026/"))),
             mode,

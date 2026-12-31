@@ -33,7 +33,11 @@ The notification uses the `HOMEBREW_DDUPG_DISPATCH_TOKEN` Actions secret with Co
 
 ## Cloud accounts
 
-On first launch, choose **Add cloud account** (⌘N), select Volcengine TOS or Amazon S3, enter your credentials and enable the regions you use. Rummio opens the first visible bucket when one is available. If bucket discovery is unavailable, use **+** next to a region to enter a bucket and optional prefix. Favorites stay with their original account. Only use endpoints you trust. Account settings and encrypted credentials live under `~/Library/Application Support/Rummio`. macOS Keychain holds the encryption key. The desktop app and MCP helper each unlock it on first use.
+On first launch, choose **Add cloud account** (⌘N), select Volcengine TOS or Amazon S3, enter your credentials and enable the regions you use. Rummio opens the first visible bucket when one is available. If bucket discovery is unavailable, use **+** next to a region to enter a bucket and optional prefix. Favorites stay with their original account. Only use endpoints you trust.
+
+Rummio stores account settings and access key IDs in plain text under `~/Library/Application Support/Rummio`. Secret keys and session tokens are encrypted with a key held in macOS Keychain. The desktop app and MCP helper each unlock the key on first use.
+
+Open **Account settings** to check or copy an access key ID. For older accounts, the first check may require a Keychain unlock. Choose **Replace credentials** to enter a new key pair and, for temporary credentials, select **Use a session token**.
 
 To import credentials saved by earlier builds, run `target/compact/Rummio.app/Contents/MacOS/rummio --import-keychain-accounts "Account name"`. The original Keychain entries are preserved.
 

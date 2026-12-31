@@ -4,7 +4,7 @@ use crate::{
     regions::{Bucket, RegionConfig},
     strings,
 };
-use rummio_core::{Account, Client, Credentials, Favorite, Source, State};
+use rummio_core::{Account, Client, Favorite, Source, State};
 
 impl CloudAccount {
     fn record(&self) -> Account {
@@ -144,6 +144,32 @@ impl Workspace {
         .detach();
     }
 
+    pub(super) fn load_access_key_id(
+        &self,
+        id: AccountId,
+        field: EntityId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.cloud.clone() else {
+            return;
+        };
+        let account = self.browser.account(id);
+        let account_id = account.id.clone();
+        let revision = account.revision;
+        cx.spawn(async move |this, cx| {
+            let result = client.access_key_id(account_id, revision).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(editor) = &mut this.editor
+                    && editor.field.entity_id() == field
+                {
+                    editor.saved_key = Some(result.map_err(|e| e.to_string()));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn save_form(
         &mut self,
         window: &mut Window,
@@ -177,20 +203,11 @@ impl Workspace {
         };
         let current = draft.accounts.remove(id.0);
         let client = self.cloud.clone().ok_or(strings::STATE_UNAVAILABLE)?;
-        let credentials = if let Some(inputs) = &editor.secrets {
-            let [ak, sk, token] = inputs.each_ref().map(|e| e.read(cx).value().to_string());
-            if matches!(editor.mode, Edit::Account(Some(_), _))
-                && ak.is_empty()
-                && sk.is_empty()
-                && token.is_empty()
-            {
-                None
-            } else {
-                Some(Credentials::new(ak, sk, token).map_err(|e| e.to_string())?)
-            }
-        } else {
-            None
-        };
+        let credentials = editor
+            .credentials
+            .as_ref()
+            .map(|fields| fields.read(cx))
+            .transpose()?;
         self.saving = true;
         let record = current.record();
         cx.spawn_in(window, async move |this, cx| {

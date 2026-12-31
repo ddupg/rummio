@@ -1,4 +1,47 @@
 use super::*;
+use crate::strings;
+use gpui_kit::component::scroll::ScrollableElement;
+
+pub(super) struct CredentialFields {
+    access_key: Entity<InputState>,
+    secret: Entity<InputState>,
+    token: Option<Entity<InputState>>,
+}
+
+impl CredentialFields {
+    pub(super) fn new(key: String, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        Self {
+            access_key: cx.new(|cx| InputState::new(window, cx).default_value(key)),
+            secret: cx.new(|cx| InputState::new(window, cx).masked(true)),
+            token: None,
+        }
+    }
+
+    pub(super) fn read(&self, cx: &App) -> Result<rummio_core::Credentials, String> {
+        let token = if let Some(input) = &self.token {
+            let value = input.read(cx).value();
+            if value.trim().is_empty() {
+                return Err(strings::TOKEN_REQUIRED.into());
+            }
+            value.to_string()
+        } else {
+            String::new()
+        };
+        rummio_core::Credentials::new(
+            self.access_key.read(cx).value().to_string(),
+            self.secret.read(cx).value().to_string(),
+            token,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+fn account_field(title: &'static str, input: &Entity<InputState>) -> Div {
+    col()
+        .gap(px(5.))
+        .child(label(title).font_weight(FontWeight::MEDIUM))
+        .child(Input::new(input).aria_label(title))
+}
 
 impl Workspace {
     fn choice(&self, caption: &'static str, selected: bool) -> Stateful<Div> {
@@ -26,133 +69,258 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let p = self.colors;
-        let mut body = col().gap(px(8.));
+        let mut fields = col().flex_1().min_w_0().gap(px(14.));
+        let providers = [
+            (Provider::Tos, "cloud", strings::VOLCENGINE_TOS),
+            (Provider::S3, "package", strings::AMAZON_S3),
+        ];
         if existing.is_none() {
-            body = body.child(
-                row().gap(px(9.)).children(
-                    [
-                        (Provider::Tos, "cloud", crate::strings::VOLCENGINE_TOS),
-                        (Provider::S3, "package", crate::strings::AMAZON_S3),
-                    ]
-                    .map(|(service, shape, caption)| {
-                        self.choice(caption, service == provider)
-                            .child(icon(
-                                shape,
-                                16.,
-                                if service == provider { p.blue } else { p.text },
-                            ))
-                            .child(caption)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(editor) = &mut this.editor
-                                    && provider != service
-                                {
-                                    editor.mode = Edit::Account(None, service);
-                                    editor.regions = vec![service.regions()[0]];
-                                    editor.error = None;
-                                    cx.notify();
-                                }
-                            }))
-                    }),
-                ),
-            );
-        }
-        body = body
-            .child(
-                label(crate::strings::ACCOUNT_NAME)
-                    .mt(px(4.))
-                    .font_weight(FontWeight::MEDIUM),
-            )
-            .child(Input::new(&editor.field));
-        if let Some([ak, sk, token]) = &editor.secrets {
-            body = body
-                .child(
-                    row().gap(px(10.)).children(
-                        [
-                            (ak, crate::strings::ACCESS_KEY_ID),
-                            (sk, crate::strings::SECRET_ACCESS_KEY),
-                        ]
-                        .map(|(field, title)| {
-                            col()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(5.))
-                                .child(label(title))
-                                .child(Input::new(field))
-                        }),
-                    ),
-                )
-                .child(label(crate::strings::SESSION_TOKEN))
-                .child(Input::new(token));
-        }
-        body = body.child(
-            row()
-                .justify_between()
-                .mt(px(6.))
-                .child(label(crate::strings::ENABLED_REGIONS).font_weight(FontWeight::SEMIBOLD))
-                .child(
-                    label(format!(
-                        "{} · {} / {}",
-                        crate::strings::REGIONS_HINT,
-                        editor.regions.len(),
-                        provider.regions().len()
-                    ))
-                    .text_size(px(12.))
-                    .text_color(p.quiet),
-                ),
-        );
-        let mut choices = col().gap(px(8.));
-        for pair in provider.regions().chunks(2) {
-            let mut line = row().gap(px(9.));
-            for &region in pair {
-                let selected = editor.regions.contains(&region);
-                line = line.child(
-                    self.choice(region.code, selected)
-                        .h(px(53.))
-                        .justify_start()
-                        .px(px(12.))
-                        .gap(px(10.))
-                        .child(self.checkbox(selected))
-                        .child(
-                            col().child(label(region.name)).child(
-                                label(region.code)
-                                    .text_color(p.quiet)
-                                    .font_weight(FontWeight::NORMAL)
-                                    .text_size(px(11.5)),
-                            ),
-                        )
+            fields = fields.child(row().gap(px(8.)).children(providers.map(
+                |(service, shape, caption)| {
+                    let selected = service == provider;
+                    self.choice(caption, selected)
+                        .child(icon(shape, 16., if selected { p.blue } else { p.text }))
+                        .child(caption)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(editor) = &mut this.editor {
-                                if selected {
-                                    editor.regions.retain(|r| *r != region);
-                                } else {
-                                    editor.regions.push(region);
-                                }
+                            if let Some(editor) = &mut this.editor
+                                && !selected
+                            {
+                                editor.mode = Edit::Account(None, service);
+                                editor.regions = vec![service.regions()[0]];
                                 editor.error = None;
                                 cx.notify();
                             }
-                        })),
-                );
-            }
-            choices = choices.child(line.flex_none());
-        }
-        body = body.child(
-            div()
-                .id(("region-list", provider as usize))
-                .max_h(px(176.))
-                .overflow_y_scroll()
-                .child(choices),
-        );
-        let note = if existing.is_some() {
-            crate::strings::KEEP_CREDENTIALS
+                        }))
+                },
+            )));
         } else {
-            crate::strings::KEYCHAIN_HINT
-        };
-        body.child(
-            label(note)
-                .text_size(px(12.))
+            let (_, shape, caption) = providers.into_iter().find(|v| v.0 == provider).unwrap();
+            fields = fields.child(
+                row()
+                    .gap(px(7.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(icon(shape, 16., p.blue))
+                    .child(caption),
+            );
+        }
+        fields = fields.child(account_field(strings::ACCOUNT_NAME, &editor.field));
+        fields = self.credential_fields(fields, editor, existing.is_some(), cx);
+        div()
+            .flex()
+            .p(px(3.))
+            .gap(px(24.))
+            .child(fields)
+            .child(self.account_regions(editor, provider, cx))
+    }
+
+    fn credential_fields(
+        &self,
+        mut fields: Div,
+        editor: &Editor,
+        existing: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let p = self.colors;
+        if let Some(inputs) = &editor.credentials {
+            fields = fields
+                .child(account_field(strings::ACCESS_KEY_ID, &inputs.access_key))
+                .child(account_field(strings::SECRET_ACCESS_KEY, &inputs.secret))
+                .child(
+                    row()
+                        .id("use-token")
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .child(self.checkbox(inputs.token.is_some()))
+                        .child(strings::USE_SESSION_TOKEN)
+                        .on_click(cx.listener(Self::toggle_token)),
+                )
+                .when_some(inputs.token.as_ref(), |el, token| {
+                    el.child(Input::new(token).aria_label(strings::SESSION_TOKEN))
+                });
+        } else {
+            fields = fields.child(
+                col()
+                    .gap(px(5.))
+                    .child(label(strings::ACCESS_KEY_ID).font_weight(FontWeight::MEDIUM))
+                    .child(self.saved_access_key(editor)),
+            );
+        }
+        if existing && editor.saved_key.is_some() {
+            fields = fields.child(
+                row().child(
+                    label(if editor.credentials.is_some() {
+                        strings::KEEP_CREDENTIALS
+                    } else {
+                        strings::REPLACE_CREDENTIALS
+                    })
+                    .id("replace-credentials")
+                    .text_color(p.blue)
+                    .cursor_pointer()
+                    .on_click(cx.listener(Self::toggle_credentials)),
+                ),
+            );
+        }
+        fields.child(
+            row()
+                .gap(px(6.))
                 .text_color(p.quiet)
-                .mt(px(3.)),
+                .text_size(px(12.))
+                .child(icon("lock-keyhole", 13., p.quiet))
+                .child(strings::KEYCHAIN_HINT),
         )
+    }
+
+    fn toggle_token(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        if let Some(editor) = &mut self.editor
+            && let Some(inputs) = &mut editor.credentials
+        {
+            if inputs.token.take().is_none() {
+                let token = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(strings::SESSION_TOKEN)
+                        .masked(true)
+                });
+                token.update(cx, |input, cx| input.focus(window, cx));
+                inputs.token = Some(token);
+            } else {
+                self.focus.focus(window, cx);
+            }
+            editor.error = None;
+            cx.notify();
+        }
+    }
+
+    fn toggle_credentials(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        if let Some(editor) = &mut self.editor {
+            if editor.credentials.take().is_none() {
+                let key = editor
+                    .saved_key
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .cloned()
+                    .unwrap_or_default();
+                let inputs = CredentialFields::new(key, window, cx);
+                inputs.access_key.update(cx, |input, cx| {
+                    input.focus(window, cx);
+                    input.select_all(window, cx);
+                });
+                editor.credentials = Some(inputs);
+            } else {
+                self.focus.focus(window, cx);
+            }
+            editor.error = None;
+            cx.notify();
+        }
+    }
+
+    fn saved_access_key(&self, editor: &Editor) -> Div {
+        let p = self.colors;
+        match &editor.saved_key {
+            None => div().text_color(p.quiet).child(strings::LOADING_KEY),
+            Some(Err(message)) => div().text_color(p.text).child(message.clone()),
+            Some(Ok(key)) => {
+                let key = key.clone();
+                row()
+                    .px(px(10.))
+                    .py(px(7.))
+                    .gap(px(8.))
+                    .bg(p.wash)
+                    .rounded(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family("Menlo")
+                            .text_size(px(12.))
+                            .child(key.clone()),
+                    )
+                    .child(
+                        center()
+                            .id("copy-access-key")
+                            .size(px(22.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(p.hover))
+                            .tooltip(|w, cx| Tooltip::new(strings::COPY_ACCESS_KEY_ID).build(w, cx))
+                            .child(icon("copy", 14., p.text))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(key.clone()))
+                            }),
+                    )
+            }
+        }
+    }
+
+    fn account_regions(&self, editor: &Editor, provider: Provider, cx: &Context<Self>) -> Div {
+        let p = self.colors;
+        let regions = provider.regions();
+        const ROW_HEIGHT: f32 = 44.;
+        const GAP: f32 = 4.;
+        const VISIBLE_ROWS: f32 = 6.;
+        let mut choices = col().gap(px(GAP));
+        for &region in regions {
+            let selected = editor.regions.contains(&region);
+            choices = choices.child(
+                row()
+                    .id(region.code)
+                    .flex_none()
+                    .h(px(ROW_HEIGHT))
+                    .px(px(10.))
+                    .gap(px(10.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(selected, |el| el.bg(p.tint))
+                    .when(!selected, |el| el.hover(move |s| s.bg(p.wash)))
+                    .child(self.checkbox(selected))
+                    .child(
+                        col()
+                            .child(label(region.name).font_weight(FontWeight::MEDIUM))
+                            .child(label(region.code).text_color(p.quiet).text_size(px(11.5))),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(editor) = &mut this.editor {
+                            if selected {
+                                editor.regions.retain(|r| *r != region);
+                            } else {
+                                editor.regions.push(region);
+                            }
+                            editor.error = None;
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        col()
+            .w(px(248.))
+            .flex_none()
+            .pl(px(22.))
+            .border_l_1()
+            .border_color(p.edge)
+            .gap(px(10.))
+            .child(
+                row()
+                    .justify_between()
+                    .h(px(26.))
+                    .child(label(strings::ENABLED_REGIONS).font_weight(FontWeight::SEMIBOLD))
+                    .child(
+                        label(format!("{} / {}", editor.regions.len(), regions.len()))
+                            .text_size(px(12.))
+                            .text_color(p.quiet),
+                    ),
+            )
+            .child(
+                div()
+                    .max_h(px((ROW_HEIGHT + GAP) * VISIBLE_ROWS - GAP))
+                    .overflow_y_scrollbar()
+                    .id(("region-list", provider as usize))
+                    .child(choices),
+            )
     }
 
     pub(super) fn checkbox(&self, checked: bool) -> Div {
@@ -361,7 +529,11 @@ impl Workspace {
             .occlude()
             .child(
                 col()
-                    .w(px(474.))
+                    .w(px(if matches!(editor.mode, Edit::Account(..)) {
+                        760.
+                    } else {
+                        474.
+                    }))
                     .max_h_full()
                     .p(px(24.))
                     .gap(px(17.))

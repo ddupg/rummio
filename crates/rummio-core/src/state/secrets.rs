@@ -125,16 +125,21 @@ impl State {
                 continue;
             }
             let bytes = self.vault.read(&reference)?;
-            let _: super::Credentials =
+            let credentials: super::Credentials =
                 serde_json::from_slice(&bytes).map_err(|_| Error::Credentials)?;
             let sealed = self.seal(&reference, &bytes)?;
             if self.unseal(&reference, &sealed)? != bytes {
                 return Err(Error::Credentials);
             }
-            pending.push((account, reference, sealed));
+            pending.push((
+                account,
+                reference,
+                sealed,
+                credentials.access_key_id().to_owned(),
+            ));
         }
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for (account, reference, sealed) in &pending {
+        for (account, reference, sealed, access_key_id) in &pending {
             if tx.execute(
                 "INSERT INTO account_secrets(account, sealed)
                  SELECT id, ?3 FROM accounts WHERE id=?1 AND credential_ref=?2",
@@ -143,6 +148,7 @@ impl State {
             {
                 return Err(Error::Stale);
             }
+            Self::cache_key_id(&tx, reference, access_key_id)?;
         }
         tx.commit()?;
         Ok(pending.len())

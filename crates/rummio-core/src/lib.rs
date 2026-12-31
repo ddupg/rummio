@@ -228,6 +228,13 @@ impl Client {
             .map_err(|_| Error::Stopped)?
     }
 
+    pub async fn access_key_id(&self, account: String, revision: i64) -> Result<String, Error> {
+        let state = self.state.clone();
+        task::spawn_blocking(move || state.access_key_id(account, revision))
+            .await
+            .map_err(|_| Error::Stopped)?
+    }
+
     pub async fn favorites(&self) -> Result<Vec<Favorite>, Error> {
         let state = self.state.clone();
         task::spawn_blocking(move || state.favorites())
@@ -246,11 +253,7 @@ impl Client {
         let _permit = self.permits.acquire().await.map_err(|_| Error::Stopped)?;
         let state = self.state.clone();
         let (account, creds) = task::spawn_blocking(move || {
-            let (a, key) = state.resolve(&Source {
-                account,
-                revision,
-                bucket: String::new(),
-            })?;
+            let (a, key) = state.resolve_account(&account, revision)?;
             let credentials = state.credentials_for(&a, &key)?;
             Ok::<_, Error>((a, credentials))
         })
