@@ -56,7 +56,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Invalid release tag"; exit 1; }
           asset="Rummio-${TAG#v}-macos-arm64.dmg"
           sha256sum "$asset" | cmp - "$asset.sha256"
           commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
@@ -64,3 +64,49 @@ jobs:
           gh release create "$TAG" "$asset" "$asset.sha256" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Rummio $TAG" --generate-notes \
             --notes 'Apple Silicon only. This build is ad hoc signed and has not been notarized by Apple. macOS may block it on first launch.'
+
+  update-homebrew-tap:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions: {}
+    env:
+      GH_TOKEN: ${{ secrets.HOMEBREW_DDUPG_DISPATCH_TOKEN }}
+      DISPATCH_ID: rummio-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Request Cask update
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?Set HOMEBREW_DDUPG_DISPATCH_TOKEN to notify the tap}"
+          gh api --method POST repos/ddupg/homebrew-ddupg/dispatches \
+            -f event_type=rummio_release_published \
+            -f "client_payload[tag_name]=$TAG" \
+            -f "client_payload[source_repo]=$GITHUB_REPOSITORY" \
+            -f "client_payload[dispatch_id]=$DISPATCH_ID"
+      - name: Wait for the matching tap run
+        run: |
+          set -euo pipefail
+          endpoint=repos/ddupg/homebrew-ddupg/actions
+          for attempt in {1..30}; do
+            run=$(gh api "$endpoint/workflows/update-rummio.yml/runs?event=repository_dispatch&per_page=50" \
+              | jq -r --arg suffix "($DISPATCH_ID)" \
+                'first(.workflow_runs[] | select(.display_title | endswith($suffix)) | .id) // empty')
+            if [[ -n "$run" ]]; then
+              echo "https://github.com/ddupg/homebrew-ddupg/actions/runs/$run"
+              while (( SECONDS < 1800 )); do
+                result=$(gh api "$endpoint/runs/$run" --jq '.conclusion // "pending"')
+                case "$result" in
+                  success) exit 0 ;;
+                  pending) sleep 20 ;;
+                  *) echo "::error::Tap update ended with $result"; exit 1 ;;
+                esac
+              done
+              echo "::error::Timed out waiting for tap run $run"
+              exit 1
+            fi
+            sleep 10
+          done
+          echo "::error::Could not find the tap run for $DISPATCH_ID"
+          exit 1

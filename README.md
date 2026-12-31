@@ -27,7 +27,9 @@ Install `protoc` and run `scripts/package-macos.sh` to build `target/compact/Rum
 
 Set the desktop crate version and `CFBundleShortVersionString` to the same X.Y.Z value, increment `CFBundleVersion`, and update `Cargo.lock`. Run `scripts/release-macos.sh` from a clean checkout or run **Release** manually in Actions to verify a candidate without publishing.
 
-Push the matching `vX.Y.Z` tag on a tested commit from `main` to publish the DMG and SHA-256 file. The tap checks for new releases hourly. Run **Update Rummio Cask** in the tap for an immediate update or retry.
+Push the matching `vX.Y.Z` tag on a tested commit from `main` to publish the DMG and SHA-256 file. The workflow then notifies the tap and waits for the Cask update. To retry, rerun the failed job or run **Update Rummio Cask** in the tap with the published tag.
+
+The notification uses the `HOMEBREW_DDUPG_DISPATCH_TOKEN` Actions secret with Contents write and Actions read on `ddupg/homebrew-ddupg`.
 
 ## Cloud accounts
 

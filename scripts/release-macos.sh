@@ -2,6 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+source_commit=$(git rev-parse HEAD)
 version=$(plutil -extract CFBundleShortVersionString raw apps/desktop/Info.plist)
 package_version=$(cargo metadata --locked --no-deps --format-version 1 |
     jq -er '.packages[] | select(.name == "rummio-desktop") | .version')
@@ -14,7 +15,7 @@ if [[ -n "${RUMMIO_RELEASE_TAG:-}" ]]; then
         echo "Expected tag v$version, got $RUMMIO_RELEASE_TAG." >&2
         exit 1
     fi
-    git merge-base --is-ancestor HEAD origin/main || {
+    git merge-base --is-ancestor "$source_commit" origin/main || {
         echo "A release must be built from a commit on main." >&2
         exit 1
     }
@@ -46,7 +47,10 @@ test "$(readlink "$binary-mcp")" = rummio
 codesign --verify --strict --deep "$app"
 codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx 'Signature=adhoc'
 build=$(plutil -extract CFBundleVersion raw "$plist")
-source_commit=$(git rev-parse HEAD)
+if [[ "$(git rev-parse HEAD)" != "$source_commit" || -n "$(git status --porcelain)" ]]; then
+    echo "The checkout changed during packaging." >&2
+    exit 1
+fi
 (
     cd "$dist"
     shasum -a 256 "$asset" > "$asset.sha256"
