@@ -120,9 +120,6 @@ impl Workspace {
                                 this.notice = Some(strings::MISSING_FAVORITE.into())
                             }
                         }
-                        for index in 3..this.browser.accounts.len() {
-                            this.discover(AccountId(index), cx);
-                        }
                         if this.browser.accounts.len() > 3
                             && this.browser.tabs.len() == 3
                             && this.browser.active == 0
@@ -359,6 +356,13 @@ impl Workspace {
                             else {
                                 return true;
                             };
+                            // Use saved buckets until this account has unlocked for browsing.
+                            // A denied Keychain prompt must not trigger another one for discovery.
+                            let account = tab.loc.account;
+                            let unlocked = matches!(
+                                next,
+                                None | Some(Ok(_) | Err(rummio_core::Error::Storage(_)))
+                            );
                             let done = match next {
                                 Some(Ok(rows)) => {
                                     tab.append(rows);
@@ -378,6 +382,9 @@ impl Workspace {
                             if done {
                                 tab.request = None;
                             }
+                            if unlocked && !this.discovery.contains_key(&account) {
+                                this.discover(account, cx);
+                            }
                             cx.notify();
                             done
                         })
@@ -392,6 +399,7 @@ impl Workspace {
 }
 pub(super) enum Discovery {
     Loading,
+    Ready,
     Failed(String),
 }
 
@@ -432,7 +440,7 @@ impl Workspace {
                 }
                 match result {
                     Ok(a) => {
-                        this.discovery.remove(&id);
+                        this.discovery.insert(id, Discovery::Ready);
                         let old = &this.browser.accounts[id.0];
                         for tab in &mut this.browser.tabs {
                             if tab.loc.account == id

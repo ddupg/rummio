@@ -3,6 +3,8 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{path::PathBuf, sync::Arc};
 use zeroize::Zeroizing;
 
+mod secrets;
+
 trait Vault: Send + Sync {
     fn read(&self, key: &str) -> Result<Zeroizing<Vec<u8>>, Error>;
     fn write(&self, key: &str, value: &[u8]) -> Result<(), Error>;
@@ -12,9 +14,7 @@ trait Vault: Send + Sync {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::*;
-    use security_framework::passwords::{
-        delete_generic_password, get_generic_password, set_generic_password,
-    };
+    use security_framework::passwords::{delete_generic_password, get_generic_password};
     const SERVICE: &str = "io.github.ddupg.rummio.cloud-accounts";
     pub(super) struct Keychain;
     impl Vault for Keychain {
@@ -24,7 +24,9 @@ mod macos {
                 .map_err(|_| Error::Credentials)
         }
         fn write(&self, key: &str, value: &[u8]) -> Result<(), Error> {
-            set_generic_password(SERVICE, key, value).map_err(|_| Error::Credentials)
+            security_framework::os::macos::keychain::SecKeychain::default()
+                .and_then(|kc| kc.add_generic_password(SERVICE, key, value))
+                .map_err(|_| Error::Credentials)
         }
         fn delete(&self, key: &str) -> Result<(), Error> {
             delete_generic_password(SERVICE, key).map_err(|_| Error::Credentials)
@@ -36,6 +38,7 @@ mod macos {
 pub struct State {
     path: PathBuf,
     vault: Arc<dyn Vault>,
+    session: Arc<secrets::Session>,
 }
 
 impl State {
@@ -53,12 +56,22 @@ impl State {
     }
 
     fn open(path: PathBuf, vault: Arc<dyn Vault>) -> Result<Self, Error> {
-        let state = Self { path, vault };
+        let state = Self {
+            path,
+            vault,
+            session: Arc::default(),
+        };
         state.db()?.execute_batch(
             "PRAGMA journal_mode = WAL;
              CREATE TABLE IF NOT EXISTS accounts(
                 id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, revision INTEGER NOT NULL,
                 config TEXT NOT NULL, credential_ref TEXT UNIQUE NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS vault_key(
+                singleton INTEGER NOT NULL UNIQUE DEFAULT 1 CHECK(singleton=1), id TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS account_secrets(
+                account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, sealed BLOB NOT NULL
              );
              CREATE TABLE IF NOT EXISTS favorites(
                 account TEXT NOT NULL, bucket TEXT NOT NULL, prefix TEXT NOT NULL,
@@ -178,8 +191,38 @@ impl State {
         Ok(account)
     }
 
-    pub(super) fn credentials(&self, key: &str) -> Result<Credentials, Error> {
-        let data = self.vault.read(key)?;
+    pub(super) fn credentials_for(
+        &self,
+        account: &Account,
+        key: &str,
+    ) -> Result<Credentials, Error> {
+        let may_prompt = !self.unlocked();
+        let credentials = self.credentials(key)?;
+        // Another process can edit the account while Keychain waits for the user.
+        if may_prompt
+            && !self
+                .db()?
+                .prepare(
+                    "SELECT 1 FROM accounts WHERE id=?1 AND revision=?2 AND credential_ref=?3",
+                )?
+                .exists(params![account.id, account.revision, key])?
+        {
+            return Err(Error::Stale);
+        }
+        Ok(credentials)
+    }
+
+    fn credentials(&self, key: &str) -> Result<Credentials, Error> {
+        let sealed: Vec<u8> = self.db()?
+            .query_row(
+                "SELECT sealed FROM account_secrets JOIN accounts ON accounts.id=account_secrets.account
+                 WHERE credential_ref=?1",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Error::Credentials)?;
+        let data = self.unseal(key, &sealed)?;
         serde_json::from_slice(&data).map_err(|_| Error::Credentials)
     }
 
@@ -212,39 +255,31 @@ impl State {
         }
         account.revision += 1;
         let config = serde_json::to_string(&account).map_err(|_| Error::InvalidAccount)?;
-        // Stage a fresh Keychain item before committing its reference. Never overwrite a live key.
-        let key = if let Some(ref secret) = credentials {
+        let (key, sealed) = if let Some(secret) = credentials {
             let key = format!("{}/{}", account.id, uuid::Uuid::new_v4());
-            let data = Zeroizing::new(serde_json::to_vec(secret).map_err(|_| Error::Credentials)?);
-            self.vault.write(&key, &data)?;
-            key
+            let data = Zeroizing::new(serde_json::to_vec(&secret).map_err(|_| Error::Credentials)?);
+            let sealed = self.seal(&key, &data)?;
+            (key, Some(sealed))
         } else {
-            previous.clone().ok_or(Error::Credentials)?
+            (previous.clone().ok_or(Error::Credentials)?, None)
         };
-        let mut commit = || -> Result<(), Error> {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let changed = if previous.is_some() {
-                tx.execute("UPDATE accounts SET name=?2,revision=?3,config=?4,credential_ref=?5 WHERE id=?1 AND revision=?3-1",params![account.id,account.name,account.revision,config,key])?
-            } else {
-                tx.execute("INSERT INTO accounts(id,name,revision,config,credential_ref) VALUES (?1,?2,?3,?4,?5)",params![account.id,account.name,account.revision,config,key])?
-            };
-            if changed != 1 {
-                return Err(Error::Stale);
-            }
-            tx.commit()?;
-            Ok(())
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = if previous.is_some() {
+            tx.execute("UPDATE accounts SET name=?2,revision=?3,config=?4,credential_ref=?5 WHERE id=?1 AND revision=?3-1",params![account.id,account.name,account.revision,config,key])?
+        } else {
+            tx.execute("INSERT INTO accounts(id,name,revision,config,credential_ref) VALUES (?1,?2,?3,?4,?5)",params![account.id,account.name,account.revision,config,key])?
         };
-        if let Err(error) = commit() {
-            if credentials.is_some() {
-                let _ = self.vault.delete(&key);
-            }
-            return Err(error);
+        if changed != 1 {
+            return Err(Error::Stale);
         }
-        if let Some(old) = previous
-            && old != key
-        {
-            let _ = self.vault.delete(&old);
+        if let Some(sealed) = sealed {
+            tx.execute(
+                "INSERT INTO account_secrets(account,sealed) VALUES(?1,?2)
+                 ON CONFLICT(account) DO UPDATE SET sealed=excluded.sealed",
+                params![account.id, sealed],
+            )?;
         }
+        tx.commit()?;
         Ok(account)
     }
 }
@@ -253,13 +288,28 @@ impl State {
 mod tests {
     use super::*;
     use crate::{Bucket, Network, Provider, Region};
-    use std::{collections::HashMap, sync::Mutex};
+    use std::{
+        collections::HashMap,
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
 
     #[derive(Default)]
-    struct FakeVault(Mutex<HashMap<String, Vec<u8>>>);
+    struct FakeVault {
+        items: Mutex<HashMap<String, Vec<u8>>>,
+        reads: AtomicUsize,
+        on_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
     impl Vault for FakeVault {
         fn read(&self, key: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
-            self.0
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            let callback = self.on_read.lock().unwrap().take();
+            if let Some(callback) = callback {
+                callback();
+            }
+            self.items
                 .lock()
                 .unwrap()
                 .get(key)
@@ -268,11 +318,14 @@ mod tests {
                 .ok_or(Error::Credentials)
         }
         fn write(&self, key: &str, value: &[u8]) -> Result<(), Error> {
-            self.0.lock().unwrap().insert(key.into(), value.to_vec());
+            self.items
+                .lock()
+                .unwrap()
+                .insert(key.into(), value.to_vec());
             Ok(())
         }
         fn delete(&self, key: &str) -> Result<(), Error> {
-            self.0.lock().unwrap().remove(key);
+            self.items.lock().unwrap().remove(key);
             Ok(())
         }
     }
@@ -345,6 +398,143 @@ mod tests {
         Credentials::new("test".into(), "fixture-only".into(), String::new()).unwrap()
     }
 
+    #[tokio::test]
+    async fn desktop_unlocks_once_across_accounts_buckets_and_rotation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Arc::new(FakeVault::default());
+        let open = || State::open(tmp.path().join("db"), vault.clone()).unwrap();
+        let state = open();
+        let mut a = account("first");
+        a.buckets.push(Bucket {
+            name: "second-bucket".into(),
+            ..a.buckets[0].clone()
+        });
+        let a = state.save(a, Some(example())).unwrap();
+        let b = state.save(account("second"), Some(example())).unwrap();
+        let desktop = crate::Client::new(open());
+        desktop.accounts().await.unwrap();
+        desktop.favorites().await.unwrap();
+        desktop.catalog().await.unwrap();
+        assert_eq!(vault.reads.load(Ordering::Relaxed), 0);
+
+        let first = source_for(&a);
+        let second = Source {
+            bucket: a.buckets[1].name.clone(),
+            ..first.clone()
+        };
+        let (one, two) = tokio::join!(
+            desktop.store(first.clone(), Default::default()),
+            desktop.store(second, Default::default())
+        );
+        one.unwrap();
+        two.unwrap();
+        let meter = crate::Meter::default();
+        desktop.store(first.clone(), meter.clone()).await.unwrap();
+        assert_eq!(meter.usage().operator_hits, 1);
+        assert_eq!(vault.reads.load(Ordering::Relaxed), 1);
+        desktop
+            .store(source_for(&b), Default::default())
+            .await
+            .unwrap();
+        assert_eq!(vault.reads.load(Ordering::Relaxed), 1);
+
+        let updated = desktop.save(a, Some(example())).await.unwrap();
+        assert!(matches!(
+            desktop.store(first, Default::default()).await,
+            Err(Error::Stale)
+        ));
+        let current = source_for(&updated);
+        desktop
+            .store(current.clone(), Default::default())
+            .await
+            .unwrap();
+        assert_eq!(vault.reads.load(Ordering::Relaxed), 1);
+        drop(desktop);
+        let restarted = crate::Client::new(open());
+        restarted.store(current, Default::default()).await.unwrap();
+        assert_eq!(vault.reads.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn import_is_atomic_and_restart_only_reads_the_master_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Arc::new(FakeVault::default());
+        let open = || State::open(tmp.path().join("db"), vault.clone()).unwrap();
+        let state = open();
+        let names = ["first".to_string(), "second".to_string()];
+        let keys = names.each_ref().map(|name| {
+            let mut a = account(name);
+            a.revision = 1;
+            let key = format!("{}/{}", a.id, uuid::Uuid::new_v4());
+            state
+                .db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO accounts(id, name, revision, config, credential_ref)
+                 VALUES(?1, ?2, 1, ?3, ?4)",
+                    params![a.id, a.name, serde_json::to_string(&a).unwrap(), key],
+                )
+                .unwrap();
+            key
+        });
+        let bytes = serde_json::to_vec(&example()).unwrap();
+        vault.write(&keys[0], &bytes).unwrap();
+        assert!(state.import_keychain_accounts(&names).is_err());
+        assert!(state.credentials(&keys[0]).is_err());
+        vault.write(&keys[1], &bytes).unwrap();
+        assert_eq!(state.import_keychain_accounts(&names).unwrap(), 2);
+        assert_eq!(vault.items.lock().unwrap().len(), 3);
+        for key in &keys {
+            assert_eq!(vault.items.lock().unwrap().get(key), Some(&bytes));
+        }
+        let restarted = open();
+        let before = vault.reads.load(Ordering::Relaxed);
+        assert_eq!(restarted.import_keychain_accounts(&names).unwrap(), 0);
+        for key in &keys {
+            assert!(restarted.credentials(key).unwrap() == example());
+        }
+        assert_eq!(vault.reads.load(Ordering::Relaxed), before + 1);
+    }
+
+    #[tokio::test]
+    async fn account_edit_during_unlock_invalidates_pending_access() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Arc::new(FakeVault::default());
+        let open = || State::open(tmp.path().join("db"), vault.clone()).unwrap();
+        let editor = open();
+        let mut a = editor.save(account("first"), Some(example())).unwrap();
+        let source = source_for(&a);
+        let client = crate::Client::new(open());
+        *vault.on_read.lock().unwrap() = Some(Box::new(move || {
+            a.name = "renamed".into();
+            editor.save(a, None).unwrap();
+        }));
+        assert!(matches!(
+            client.store(source, Default::default()).await,
+            Err(Error::Stale)
+        ));
+        assert!(client.operators.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn denied_keychain_read_can_be_retried() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Arc::new(FakeVault::default());
+        let open = || State::open(tmp.path().join("db"), vault.clone()).unwrap();
+        let state = open();
+        let source = source_for(&state.save(account("test"), Some(example())).unwrap());
+        let keys = std::mem::take(&mut *vault.items.lock().unwrap());
+        let client = crate::Client::new(open());
+        let mut listing = client.browse(source.clone(), String::new(), Default::default());
+        assert!(matches!(listing.next().await, Some(Err(Error::Unlock))));
+        assert!(listing.next().await.is_none());
+        assert_eq!(vault.reads.load(Ordering::Relaxed), 1);
+        assert!(vault.items.lock().unwrap().is_empty());
+        *vault.items.lock().unwrap() = keys;
+        client.store(source, Default::default()).await.unwrap();
+        assert_eq!(vault.reads.load(Ordering::Relaxed), 2);
+    }
+
     #[test]
     fn restart_and_rotation_keep_same_bucket_accounts_separate() {
         let tmp = tempfile::tempdir().unwrap();
@@ -369,7 +559,11 @@ mod tests {
         let (_, new) = state.resolve(&source(&updated)).unwrap();
         assert_ne!(new, old);
         assert!(state.credentials(&old).is_err());
-        vault.delete(&new).unwrap();
+        assert!(state.credentials(&new).is_ok());
+        state.db().unwrap().execute(
+            "UPDATE account_secrets SET sealed=(SELECT sealed FROM account_secrets WHERE account=?1)
+             WHERE account=?2", params![b.id,updated.id]
+        ).unwrap();
         assert!(matches!(state.credentials(&new), Err(Error::Credentials)));
         assert!(state.credentials(&other).is_ok());
         assert!(!String::from_utf8_lossy(&std::fs::read(file).unwrap()).contains("fixture-only"));
@@ -390,11 +584,11 @@ mod tests {
             state.save(first, Some(example())),
             Err(Error::Stale)
         ));
-        assert_eq!(vault.0.lock().unwrap().len(), 1);
+        assert_eq!(vault.items.lock().unwrap().len(), 1);
     }
 
     #[test]
-    fn failed_database_insert_removes_staged_credentials() {
+    fn failed_account_insert_leaves_no_orphaned_credentials() {
         let dir = tempfile::tempdir().unwrap();
         let vault = Arc::new(FakeVault::default());
         let state = State::open(dir.path().join("db"), vault.clone()).unwrap();
@@ -404,7 +598,15 @@ mod tests {
         ));
         state.save(account("one"), Some(example())).unwrap();
         assert!(state.save(account("one"), Some(example())).is_err());
-        assert_eq!(vault.0.lock().unwrap().len(), 1);
+        assert_eq!(
+            state
+                .db()
+                .unwrap()
+                .query_row("SELECT count(*) FROM account_secrets", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
     }
     #[tokio::test]
     async fn two_clients_share_concurrency_and_daily_limits() {

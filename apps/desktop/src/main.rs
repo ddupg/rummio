@@ -10,6 +10,19 @@ use ui::Workspace;
 gpui_kit::actions!(rummio, [Quit]);
 
 fn main() {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--import-keychain-accounts") {
+        match rummio_core::State::local()
+            .and_then(|state| state.import_keychain_accounts(&args.collect::<Vec<_>>()))
+        {
+            Ok(count) => println!("Imported {count} account(s)."),
+            Err(error) => {
+                eprintln!("Import failed. {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

@@ -96,7 +96,7 @@ impl Workspace {
                             let shape = match self.discovery.get(&id) {
                                 Some(cloud::Discovery::Loading) => "loader",
                                 Some(cloud::Discovery::Failed(_)) => "circle-alert",
-                                None => "refresh-cw",
+                                Some(cloud::Discovery::Ready) | None => "refresh-cw",
                             };
                             el.child(
                                 self.tool(
