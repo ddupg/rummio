@@ -31,7 +31,7 @@ work=$(mktemp -d "$PWD/target/release-candidate.XXXXXX")
 dist="$work/dist"
 mount="$work/mount"
 mkdir "$dist" "$mount"
-RUMMIO_PACKAGE_DIR="$work" RUMMIO_SIGN_IDENTITY=- scripts/package-macos.sh --dmg
+RUMMIO_PACKAGE_DIR="$work" scripts/package-macos.sh --dmg
 asset="Rummio-$version-macos-arm64.dmg"
 mv "$work/Rummio.dmg" "$dist/$asset"
 

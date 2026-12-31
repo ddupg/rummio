@@ -21,7 +21,7 @@ cargo run --locked
 cargo test --workspace --locked
 ```
 
-Install `protoc` and run `scripts/package-macos.sh` to build `target/compact/Rummio.app` with all preview formats and MCP. Add `--dmg` to create a compressed disk image. The script uses the “Rummio Local Development” signing identity or the certificate fingerprint in `RUMMIO_SIGN_IDENTITY`.
+Install `protoc` and run `scripts/package-macos.sh` to build `target/compact/Rummio.app` with all preview formats and MCP. Add `--dmg` to create a compressed disk image.
 
 ## Release
 
