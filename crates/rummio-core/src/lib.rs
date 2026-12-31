@@ -54,6 +54,8 @@ pub enum Error {
     Stale,
     #[error("Account, region or bucket unavailable. Re-enable it or add the bucket again.")]
     Missing,
+    #[error("Could not unlock the local vault. Check Keychain access and retry.")]
+    Unlock,
     #[error("Credentials unavailable. Update the keys in account settings.")]
     Credentials,
     #[error("The background operation stopped.")]
@@ -249,7 +251,8 @@ impl Client {
                 revision,
                 bucket: String::new(),
             })?;
-            Ok::<_, Error>((a, state.credentials(&key)?))
+            let credentials = state.credentials_for(&a, &key)?;
+            Ok::<_, Error>((a, credentials))
         })
         .await
         .map_err(|_| Error::Stopped)??;
@@ -305,7 +308,7 @@ impl Client {
         task::spawn_blocking(move || {
             let (account, key) = state.resolve(&source)?;
             let target = account.target(&source.bucket)?;
-            let credentials = state.credentials(&key)?;
+            let credentials = state.credentials_for(&account, &key)?;
             let mut cache = operators.lock().unwrap();
             cache.retain(|s, entry| {
                 entry.last_used.elapsed() < Duration::from_secs(300)

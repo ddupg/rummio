@@ -110,7 +110,7 @@ pub fn selection(count: usize, selected: bool) -> String {
 
 pub const SESSION_TOKEN: &str = "Session token (optional)";
 pub const KEEP_CREDENTIALS: &str = "Leave all key fields blank to keep the current credentials.";
-pub const KEYCHAIN_HINT: &str = "Credentials are stored in macOS Keychain.";
+pub const KEYCHAIN_HINT: &str = "Credentials are encrypted locally with a key in macOS Keychain.";
 pub const STATE_UNAVAILABLE: &str = "Account storage is unavailable.";
 pub const SAVING: &str = "Saving…";
 pub const LOADING: &str = "Loading…  Cancel  Esc";
