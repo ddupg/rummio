@@ -23,7 +23,9 @@ if [[ "$profile" == compact ]]; then
     cargo build --locked --profile compact -p rummio-desktop --features lance,iceberg
 fi
 
-dir="${CARGO_TARGET_DIR:-target}/$profile"
+build="${CARGO_TARGET_DIR:-target}/$profile"
+dir="${RUMMIO_PACKAGE_DIR:-$build}"
+mkdir -p "$dir"
 stage=$(mktemp -d "$dir/package.XXXXXX")
 cleanup() {
     if [[ -d "$stage/previous.app" && ! -e "$dir/Rummio.app" ]]; then
@@ -37,7 +39,8 @@ app="$stage/image/Rummio.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp apps/desktop/Info.plist "$app/Contents/"
 cp apps/desktop/assets/macos/Rummio.icns "$app/Contents/Resources/"
-cp "$dir/rummio" "$app/Contents/MacOS/"
+cp LICENSE "$app/Contents/Resources/LICENSE.txt"
+cp "$build/rummio" "$app/Contents/MacOS/"
 # Existing agent configurations launch this name directly.
 ln -s rummio "$app/Contents/MacOS/rummio-mcp"
 codesign --force --sign "$identity" --timestamp=none "$app"
