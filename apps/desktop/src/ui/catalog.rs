@@ -1,4 +1,5 @@
 use super::*;
+use rummio_core::Format;
 use rummio_core::catalog::{Change, Node};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -50,14 +51,15 @@ impl Workspace {
                     t.account,
                     t.bucket,
                     t.location,
-                    if t.tracking {
-                        "Latest version"
-                    } else {
-                        "Fixed metadata"
+                    match t.format {
+                        Format::Lance => "Latest version",
+                        Format::Iceberg => "Fixed metadata",
+                        Format::Parquet => "Parquet file",
+                        Format::LanceFile => "Lance file · physical rows",
                     }
                 );
                 line = line
-                    .child(glyph(&t.format, false))
+                    .child(glyph(t.format.label(), false))
                     .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx));
             } else {
                 line = line
@@ -99,7 +101,7 @@ impl Workspace {
                     .pl(px(10.))
                     .text_size(px(12.))
                     .text_color(p.quiet)
-                    .child("Select a lake table to add it."),
+                    .child("Add a table or file from the inspector."),
             );
         }
         tree
@@ -108,20 +110,15 @@ impl Workspace {
         match form {
             Form::Group => String::new(),
             Form::Register => self
-                .selected_target()
-                .map(|t| {
-                    let path = t.key.trim_end_matches('/');
-                    let base = if path.ends_with("metadata.json") {
-                        path.rsplit_once('/')
-                            .map(|s| s.0.trim_end_matches("/metadata"))
-                            .unwrap_or("")
-                    } else {
-                        path
-                    };
-                    base.rsplit('/')
-                        .next()
-                        .unwrap_or("")
-                        .trim_end_matches(".lance")
+                .data_target()
+                .map(|(target, format)| {
+                    let path = format.root(&target.key).unwrap_or(&target.key);
+                    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+                    name.rsplit_once('.')
+                        .filter(|(_, ext)| {
+                            ext.eq_ignore_ascii_case("parquet") || ext.eq_ignore_ascii_case("lance")
+                        })
+                        .map_or(name, |(base, _)| base)
                         .to_owned()
                 })
                 .unwrap_or_default(),
@@ -141,43 +138,41 @@ impl Workspace {
     ) -> (&'static str, &'static str, Div) {
         let p = self.colors;
         let mut body = col().gap(px(10.));
-        let title = match form {
-            Form::Remove(_) => {
-                return (
-                    "Remove from Tables?",
-                    "Remove",
-                    body.child(label(self.catalog_value(form))).child(
-                        div()
-                            .text_color(p.quiet)
-                            .child("Only the local entry will be removed. Groups must be empty."),
-                    ),
-                );
-            }
-            Form::Group => "New group",
-            Form::Register => {
-                if let Some(t) = self.selected_target() {
-                    body = body.child(
-                        div()
-                            .text_color(p.quiet)
-                            .text_size(px(12.))
-                            .child(format!("{}/{}", t.source.bucket, t.key)),
+        let title =
+            match form {
+                Form::Remove(_) => {
+                    return (
+                        "Remove from Tables?",
+                        "Remove",
+                        body.child(label(self.catalog_value(form))).child(
+                            div().text_color(p.quiet).child(
+                                "Only the local entry will be removed. Groups must be empty.",
+                            ),
+                        ),
                     );
                 }
-                "Add to Catalog"
-            }
-            Form::Move(id) => {
-                body = body.child(
-                    row().justify_end().child(
-                        label("Remove…")
-                            .id("remove-entry")
-                            .text_color(rgb(0xde5341))
-                            .cursor_pointer()
-                            .on_click(Self::click(Command::Catalog(Form::Remove(id)), cx)),
-                    ),
-                );
-                "Rename or move"
-            }
-        };
+                Form::Group => "New group",
+                Form::Register => {
+                    if let Some((t, format)) = self.data_target() {
+                        body = body.child(div().text_color(p.quiet).text_size(px(12.)).child(
+                            format!("{} · {}/{}", format.label(), t.source.bucket, t.key),
+                        ));
+                    }
+                    "Add to Catalog"
+                }
+                Form::Move(id) => {
+                    body = body.child(
+                        row().justify_end().child(
+                            label("Remove…")
+                                .id("remove-entry")
+                                .text_color(rgb(0xde5341))
+                                .cursor_pointer()
+                                .on_click(Self::click(Command::Catalog(Form::Remove(id)), cx)),
+                        ),
+                    );
+                    "Rename or move"
+                }
+            };
         body = body
             .child(label("Group path and name"))
             .child(Input::new(&editor.field))
@@ -265,8 +260,10 @@ impl Workspace {
         let change = match form {
             Form::Group => Change::Group(path),
             Form::Register => {
-                let target = self.selected_target().ok_or("Select a table.")?;
-                Change::Register(path, target.source, target.key)
+                let (target, format) = self
+                    .data_target()
+                    .ok_or("Select a table or detect the file format first.")?;
+                Change::Register(path, target.source, target.key, format)
             }
             Form::Move(id) => Change::Move(id, path),
             Form::Remove(id) => Change::Remove(id),
@@ -314,7 +311,7 @@ impl Workspace {
             return;
         };
         #[cfg(feature = "parquet")]
-        if (t.tracking && cfg!(feature = "lance")) || (!t.tracking && cfg!(feature = "iceberg")) {
+        if t.format.available() {
             let mut source = t.source.clone();
             if let Some((_, revision)) = self
                 .browser
@@ -329,12 +326,12 @@ impl Workspace {
                 source,
                 key: t.location.clone(),
             };
-            self.preview_at(target, Default::default(), cx);
+            self.preview_at(target, t.format, Default::default(), cx);
             return;
         }
         self.notice = Some(format!(
             "Enable the {} feature to preview this table.",
-            t.format
+            t.format.label().to_ascii_lowercase()
         ));
     }
 }

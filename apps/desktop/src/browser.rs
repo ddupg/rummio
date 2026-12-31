@@ -144,7 +144,25 @@ pub enum Column {
 }
 
 pub const WINDOW_ROWS: usize = 8192;
+#[cfg(feature = "parquet")]
+pub struct PendingDetection {
+    pub id: u64,
+    pub name: String,
+    pub abort: tokio::task::AbortHandle,
+}
+#[cfg(feature = "parquet")]
+impl Drop for PendingDetection {
+    fn drop(&mut self) {
+        self.abort.abort();
+    }
+}
+
+type Detections = std::collections::HashMap<String, Result<rummio_core::Detection, String>>;
+
 pub struct Tab {
+    pub detections: Detections,
+    #[cfg(feature = "parquet")]
+    pub detecting: Option<PendingDetection>,
     pub loc: Location,
     pub back: Vec<Location>,
     pub forward: Vec<Location>,
@@ -165,6 +183,9 @@ pub struct Tab {
 impl Tab {
     fn new(loc: Location) -> Self {
         let mut tab = Self {
+            detections: Default::default(),
+            #[cfg(feature = "parquet")]
+            detecting: None,
             listing: sample::list(&loc),
             loc,
             back: vec![],
@@ -185,6 +206,32 @@ impl Tab {
         tab
     }
 
+    pub fn selected_name(&self) -> &str {
+        self.selected
+            .as_ref()
+            .map_or("", |entry| entry.name.as_ref())
+    }
+
+    pub fn detected(&self) -> Option<&rummio_core::Detection> {
+        #[cfg(feature = "parquet")]
+        if self.detecting.is_some() {
+            return None;
+        }
+        self.detections.get(self.selected_name())?.as_ref().ok()
+    }
+
+    fn clear_detections(&mut self) {
+        self.detections.clear();
+        #[cfg(feature = "parquet")]
+        {
+            self.detecting = None;
+        }
+    }
+
+    pub fn kind(&self, entry: &Entry) -> &'static str {
+        entry_kind(entry, &self.detections)
+    }
+
     pub fn filter(&mut self, filter: String) {
         let needle = filter.to_lowercase();
         self.filter = filter;
@@ -203,7 +250,9 @@ impl Tab {
                 let order = match column {
                     Column::Name => a.name.cmp(&b.name),
                     Column::Size => a.bytes().cmp(&b.bytes()),
-                    Column::Kind => a.kind().cmp(b.kind()),
+                    Column::Kind => {
+                        entry_kind(a, &self.detections).cmp(entry_kind(b, &self.detections))
+                    }
                     Column::Storage => a.storage(account).cmp(b.storage(account)),
                     Column::Modified => a.modified.cmp(&b.modified),
                 };
@@ -259,6 +308,7 @@ impl Tab {
         let _ = signal.send(());
     }
     pub fn clear_page(&mut self) {
+        self.clear_detections();
         if let Listing::Objects(entries) = &self.listing {
             self.start += entries.len();
         }
@@ -269,6 +319,7 @@ impl Tab {
     }
 
     pub fn fail(&mut self, error: String) {
+        self.clear_detections();
         self.resume = None;
         self.selected = None;
         self.request = None;
@@ -277,6 +328,7 @@ impl Tab {
     }
 
     pub fn refresh(&mut self) {
+        self.clear_detections();
         self.loader = None;
         self.resume = None;
         self.io = Default::default();
@@ -318,6 +370,14 @@ impl Tab {
             }
         }
     }
+}
+
+fn entry_kind(entry: &Entry, detections: &Detections) -> &'static str {
+    detections
+        .get(entry.name.as_ref())
+        .and_then(|r| r.as_ref().ok())
+        .and_then(rummio_core::Detection::format)
+        .map_or(entry.kind, rummio_core::Format::label)
 }
 
 pub struct Browser {
@@ -660,6 +720,66 @@ mod tests {
             rx.try_recv(),
             Err(tokio::sync::oneshot::error::TryRecvError::Closed)
         );
+    }
+
+    #[test]
+    fn only_confirmed_formats_affect_types_and_actions_on_this_page() {
+        use rummio_core::{Detection, Format};
+        let mut tab = Tab::new(Location::new(AccountId(7), "example", ""));
+        tab.append(
+            [
+                "logs.lance",
+                "records.lance/",
+                "text.parquet",
+                "v1.metadata.json",
+                "no-extension",
+            ]
+            .into_iter()
+            .map(|name| rummio_core::Object {
+                name: name.into(),
+                size: (!name.ends_with('/')).then_some(100),
+                modified: None,
+                etag: None,
+            })
+            .collect(),
+        );
+        for row in &tab.rows {
+            tab.selected = Some(row.clone());
+            assert_eq!(
+                tab.kind(row),
+                if row.folder() {
+                    crate::strings::FOLDER
+                } else {
+                    crate::strings::FILE
+                }
+            );
+            assert!(tab.detected().is_none());
+        }
+        tab.selected = Some(tab.rows[0].clone());
+        tab.detections.insert(
+            "logs.lance".into(),
+            Ok(Detection::Identified(Format::Parquet)),
+        );
+        tab.detections
+            .insert("records.lance/".into(), Ok(Detection::Unknown));
+        tab.detections
+            .insert("text.parquet".into(), Err("Access denied".into()));
+        tab.detections.insert(
+            "no-extension".into(),
+            Ok(Detection::Identified(Format::LanceFile)),
+        );
+        tab.sort_by(Column::Kind);
+        assert_eq!(tab.kind(&tab.rows[0]), crate::strings::FOLDER);
+        assert_eq!(tab.kind(&tab.rows[1]), crate::strings::FILE);
+        assert_eq!(tab.kind(&tab.rows[2]), crate::strings::FILE);
+        assert_eq!(tab.kind(&tab.rows[3]), "Lance");
+        assert_eq!(tab.kind(&tab.rows[4]), "Parquet");
+        assert_eq!(
+            tab.detected().and_then(Detection::format),
+            Some(Format::Parquet)
+        );
+        tab.refresh();
+        assert!(tab.detections.is_empty());
     }
 
     #[test]

@@ -1,7 +1,12 @@
 //! Shared account state, credential references and read-only browsing.
 pub mod agent;
 pub mod catalog;
+mod format;
 mod state;
+pub use format::{Detection, Format};
+#[cfg(feature = "parquet")]
+mod probe;
+
 pub use rummio_storage::{
     Credentials, Meter, Object, Properties, Provider, Usage, check_key, https_endpoint,
 };
@@ -394,9 +399,13 @@ impl Client {
         &self,
         source: Source,
         key: &str,
+        format: Option<Format>,
         request: preview::Request,
         meter: Meter,
     ) -> Result<preview::Preview, Error> {
+        if let Some(format) = format {
+            format.root(key).ok_or(preview::Error::Format)?;
+        }
         let _permit = self.permits.acquire().await.map_err(|_| Error::Stopped)?;
         #[cfg(feature = "iceberg")]
         let bucket = source.bucket.clone();
@@ -404,22 +413,24 @@ impl Client {
             .store(source, meter.clone().capped(preview::MAX_BYTES))
             .await?;
         let result = timeout(Duration::from_secs(45), async {
-            #[cfg(feature = "lance")]
-            if key.ends_with(".lance/") {
-                return preview::dataset(&store, key, request).await;
-            }
-            #[cfg(feature = "lance")]
-            if key.to_ascii_lowercase().ends_with(".lance") {
-                return preview::physical(&store, key, request).await;
-            }
-            #[cfg(feature = "iceberg")]
-            if key.ends_with("metadata.json") {
-                return preview::iceberg_file(&store, &bucket, key, request).await;
-            }
-            if key.to_ascii_lowercase().ends_with(".parquet") {
-                return preview::parquet(&store, key, request).await;
-            }
-            Err(preview::Error::Format)
+            let format = match format {
+                Some(format) => format,
+                None => probe::binary_format(&store, key)
+                    .await?
+                    .ok_or(preview::Error::Format)?,
+            };
+            let page = match format {
+                #[cfg(feature = "lance")]
+                Format::Lance => preview::dataset(&store, key, request).await,
+                #[cfg(feature = "lance")]
+                Format::LanceFile => preview::physical(&store, key, request).await,
+                #[cfg(feature = "iceberg")]
+                Format::Iceberg => preview::iceberg_file(&store, &bucket, key, request).await,
+                Format::Parquet => preview::parquet(&store, key, request).await,
+                #[cfg(not(all(feature = "iceberg", feature = "lance")))]
+                _ => Err(preview::Error::Format),
+            };
+            page.map_err(Error::from)
         })
         .await
         .map_err(|_| rummio_storage::Error::Timeout)?;
@@ -427,6 +438,6 @@ impl Client {
         if meter.usage().bytes > preview::MAX_BYTES {
             return Err(Error::Budget);
         }
-        Ok(result?)
+        result
     }
 }

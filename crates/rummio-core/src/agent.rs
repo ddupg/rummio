@@ -309,7 +309,7 @@ impl Agent {
         key: String,
         request: crate::preview::Request,
     ) -> Result<crate::preview::Preview, Error> {
-        if key.ends_with('/') || key.ends_with("metadata.json") {
+        if key.ends_with('/') {
             return Err(Error::Forbidden);
         }
         self.read_preview(key, request, None).await
@@ -322,7 +322,7 @@ impl Agent {
         request: crate::preview::Request,
     ) -> Result<crate::preview::Preview, Error> {
         let table = self.table(namespace, name).await?;
-        self.read_preview(table.location, request, Some(table.source))
+        self.read_preview(table.location, request, Some((table.source, table.format)))
             .await
     }
     #[cfg(feature = "parquet")]
@@ -330,19 +330,32 @@ impl Agent {
         &self,
         key: String,
         request: crate::preview::Request,
-        source: Option<Source>,
+        registered: Option<(Source, crate::Format)>,
     ) -> Result<crate::preview::Preview, Error> {
         let lease = self.lease(key.clone()).await?;
-        if !lease.grant.preview || source.as_ref().is_some_and(|s| s != &lease.source) {
+        if !lease.grant.preview {
             return Err(Error::Forbidden);
         }
-        #[cfg(feature = "iceberg")]
-        if key.ends_with("metadata.json") {
-            lease.grant.check(&crate::preview::table_root(&key)?)?;
-        }
+        let format = if let Some((source, format)) = registered {
+            if source != lease.source {
+                return Err(Error::Forbidden);
+            }
+            lease
+                .grant
+                .check(format.root(&key).ok_or(Error::Forbidden)?)?;
+            Some(format)
+        } else {
+            None
+        };
         let out = self
             .client
-            .preview(lease.source.clone(), &key, request, lease.meter.clone())
+            .preview(
+                lease.source.clone(),
+                &key,
+                format,
+                request,
+                lease.meter.clone(),
+            )
             .await;
         self.location().await?;
         if lease.meter.usage().bytes > READ_LIMIT {

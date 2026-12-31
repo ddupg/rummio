@@ -17,15 +17,17 @@ Add an account and enable the regions you use. If bucket discovery is unavailabl
 
 ## Preview
 
-Run `cargo run --locked --features parquet`. Select a Parquet object, open **Preview** and choose up to three columns. Each page shows up to 100 rows. The browser build omits Arrow and Parquet by default.
+Cloud listings show files and folders without guessing formats from names. Choose **Preview** or **Add to Catalog…** to check the selected item and continue automatically. Use **Detect format** to check the format alone. With no selection, these actions check the current folder. Detection has a 4 MiB read budget.
 
-Install `protoc` and use `--features lance` to also preview Lance. Select a `.lance/` folder for a versioned dataset or a `.lance` file for raw rows. Physical files include deleted rows. Dataset pages stay on the same version. The namespace adapter requires a trusted namespace client and table ID.
+Run `cargo run --locked --features parquet` for Parquet files. Each preview page shows up to 100 rows and three columns. The default browser build omits format detection and previews.
 
-Use `--features iceberg` for an explicit `metadata.json` in a table root or its `metadata/` directory. The preview uses that file's snapshot and reads only files under the table root. Pages scan forward from the start, up to offset 10,000. Select both lake formats with `--features lance,iceberg`.
+Install `protoc` and use `--features lance` for Lance datasets and files. Dataset pages stay on the same version. Physical files include deleted rows. The namespace adapter requires a trusted namespace client and table ID.
+
+Use `--features iceberg` for Iceberg. If multiple metadata files are possible, choose **Open metadata** and select a specific `metadata.json` file. The preview uses that snapshot and reads only files under the table root. Pages scan forward from the start, up to offset 10,000. Use `--features lance,iceberg` for all formats.
 
 ## Tables
 
-Choose **Add to Catalog…** on a Lance folder or Iceberg metadata file. Use **+** beside **Tables** to create groups. Enter `team/training` to put a group or table named `training` under `team`. Edit an entry's path to rename or move it. Removing an entry only changes the local catalog. Lance follows the latest version on reopen. Iceberg keeps the selected metadata path.
+Use **+** beside **Tables** to create groups. Enter `team/training` to put a group or table named `training` under `team`. Edit an entry's path to rename or move it. Removing an entry only changes the local catalog. Lance datasets follow the latest version on reopen. Files keep their detected format and object key. Iceberg keeps the selected metadata path.
 
 ## Offline measurements
 

@@ -5,7 +5,7 @@ use thiserror::Error;
 #[cfg(feature = "parquet")]
 mod parquet_file;
 #[cfg(feature = "parquet")]
-pub use parquet_file::parquet;
+pub use parquet_file::{parquet, validate_parquet};
 
 pub const ROWS: usize = 100;
 pub const COLUMNS: usize = 3;
@@ -78,7 +78,7 @@ pub fn selection(request: &Request, width: usize) -> Result<Vec<usize>, Error> {
 #[cfg(feature = "lance")]
 mod lance_table;
 #[cfg(feature = "lance")]
-pub use lance_table::{dataset, managed_dataset, physical};
+pub use lance_table::{dataset, managed_dataset, physical, validate_dataset, validate_physical};
 
 #[cfg(any(feature = "iceberg", feature = "lance", feature = "parquet"))]
 fn file_version(props: &rummio_storage::Properties, request: &Request) -> Result<String, Error> {
@@ -99,4 +99,4 @@ fn file_version(props: &rummio_storage::Properties, request: &Request) -> Result
 #[cfg(feature = "iceberg")]
 mod ice;
 #[cfg(feature = "iceberg")]
-pub use ice::{iceberg_catalog, iceberg_file, table_root};
+pub use ice::{iceberg_catalog, iceberg_file, table_root, validate_iceberg};

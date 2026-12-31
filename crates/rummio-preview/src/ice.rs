@@ -56,27 +56,32 @@ pub fn table_root(key: &str) -> Result<String, Error> {
         .map(str::to_owned)
         .ok_or(Error::Metadata)
 }
-pub async fn iceberg_file(
+pub async fn validate_iceberg(store: &Store, bucket: &str, key: &str) -> Result<(), Error> {
+    open_metadata(store, bucket, key, &Request::default()).await?;
+    Ok(())
+}
+
+fn read_error(rejected: &AtomicBool) -> Error {
+    if rejected.load(Ordering::Acquire) {
+        Error::External
+    } else {
+        Error::Iceberg
+    }
+}
+
+async fn open_metadata(
     store: &Store,
     bucket: &str,
     key: &str,
-    request: Request,
-) -> Result<Preview, Error> {
+    request: &Request,
+) -> Result<(StaticTable, String, Arc<AtomicBool>), Error> {
     let root = table_root(key)?;
-    let file = key.rsplit('/').next().ok_or(Error::Metadata)?;
     if request.offset > 10_000 {
         return Err(Error::Budget);
     }
     let rejected = Arc::new(AtomicBool::new(false));
 
     let ident = TableIdent::from_strs(["preview", "table"]).map_err(|_| Error::Format)?;
-    let changed = || {
-        if rejected.load(Ordering::Acquire) {
-            Error::External
-        } else {
-            Error::Iceberg
-        }
-    };
     let props = store.stat(key).await?;
     let tag = crate::file_version(&props, &Request::default())?;
     let files = io::files(store, bucket, &root, (key.into(), props), rejected.clone());
@@ -88,7 +93,7 @@ pub async fn iceberg_file(
     }
     let table = StaticTable::from_metadata_file(&format!("s3://{bucket}/{key}"), ident, files)
         .await
-        .map_err(|_| changed())?;
+        .map_err(|_| read_error(&rejected))?;
 
     let meta = table.metadata();
     if io::key(meta.location().trim_end_matches('/'), bucket, "")
@@ -96,6 +101,19 @@ pub async fn iceberg_file(
     {
         return Err(Error::External);
     }
+    Ok((table, version, rejected))
+}
+
+pub async fn iceberg_file(
+    store: &Store,
+    bucket: &str,
+    key: &str,
+    request: Request,
+) -> Result<Preview, Error> {
+    let (table, version, rejected) = open_metadata(store, bucket, key, &request).await?;
+    let changed = || read_error(&rejected);
+    let file = key.rsplit('/').next().ok_or(Error::Metadata)?;
+    let meta = table.metadata();
     let schema = iceberg::arrow::schema_to_arrow_schema(meta.current_schema())
         .map_err(|_| Error::Iceberg)?;
     let fields = batch::fields(&schema)?;

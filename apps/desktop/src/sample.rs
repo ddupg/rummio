@@ -23,6 +23,7 @@ pub const SNAPSHOTS: &str = "snapshots/2026/";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
+    pub kind: &'static str,
     pub name: Cow<'static, str>,
     pub size: Cow<'static, str>,
     pub length: Option<u64>,
@@ -50,27 +51,6 @@ impl Entry {
         self.name.ends_with('/')
     }
 
-    pub fn kind(&self) -> &'static str {
-        if self.name.ends_with("metadata.json") {
-            return "Iceberg";
-        }
-        if self.name.ends_with(".lance/") {
-            return "Lance";
-        }
-        if self.folder() {
-            return crate::strings::FOLDER;
-        }
-        match self.name.rsplit('.').next() {
-            Some("parquet") => "Parquet",
-            Some("lance") => "Lance",
-            Some("json") => "JSON",
-            Some("csv") => "CSV",
-            Some("md") => "Markdown",
-            Some("mp4") => "MP4",
-            _ => crate::strings::FILE,
-        }
-    }
-
     pub fn storage(&self, account: AccountId) -> &'static str {
         if self.folder() || account.0 > AccountId::ARCHIVE.0 {
             "—"
@@ -83,11 +63,17 @@ impl Entry {
 }
 
 const fn dir(name: &'static str) -> Entry {
-    file(name, "—", "—")
+    file(crate::strings::FOLDER, name, "—", "—")
 }
 
-const fn file(name: &'static str, size: &'static str, modified: &'static str) -> Entry {
+const fn file(
+    kind: &'static str,
+    name: &'static str,
+    size: &'static str,
+    modified: &'static str,
+) -> Entry {
     Entry {
+        kind,
         name: Cow::Borrowed(name),
         size: Cow::Borrowed(size),
         length: None,
@@ -100,40 +86,45 @@ const TRAINING_FILES: &[Entry] = &[
     dir("episodes/"),
     dir("metadata/"),
     dir("raw/"),
-    dir("robot.lance/"),
+    file("Lance", "robot.lance/", "—", "—"),
     dir("videos/"),
-    file("actions.parquet", "2.4 GB", "2026-12-22 13:42"),
-    file("annotations.json", "156 KB", "2026-12-21 18:59"),
-    file("camera_front.mp4", "806 MB", "2026-12-20 14:16"),
-    file("episodes.parquet", "100 GB", "2026-12-28 10:33"),
-    file("manifest.json", "48 KB", "2026-12-27 15:50"),
-    file("README.md", "3 KB", "2026-12-26 11:07"),
-    file("split.csv", "128 KB", "2026-12-25 16:24"),
-    file("stats.json", "24 KB", "2026-12-24 12:41"),
-    file("tasks.parquet", "64 MB", "2026-12-23 17:58"),
-    file("timestamps.parquet", "1.2 GB", "2026-12-22 13:15"),
-    file("validation.parquet", "12 GB", "2026-12-21 18:32"),
+    file("Parquet", "actions.parquet", "2.4 GB", "2026-12-22 13:42"),
+    file("JSON", "annotations.json", "156 KB", "2026-12-21 18:59"),
+    file("MP4", "camera_front.mp4", "806 MB", "2026-12-20 14:16"),
+    file("Parquet", "episodes.parquet", "100 GB", "2026-12-28 10:33"),
+    file("JSON", "manifest.json", "48 KB", "2026-12-27 15:50"),
+    file("Markdown", "README.md", "3 KB", "2026-12-26 11:07"),
+    file("CSV", "split.csv", "128 KB", "2026-12-25 16:24"),
+    file("JSON", "stats.json", "24 KB", "2026-12-24 12:41"),
+    file("Parquet", "tasks.parquet", "64 MB", "2026-12-23 17:58"),
+    file(
+        "Parquet",
+        "timestamps.parquet",
+        "1.2 GB",
+        "2026-12-22 13:15",
+    ),
+    file("Parquet", "validation.parquet", "12 GB", "2026-12-21 18:32"),
 ];
 const ARCHIVE_FILES: &[Entry] = &[
     dir("checkpoints/"),
     dir("embeddings/"),
     dir("reports/"),
-    dir("robot.lance/"),
-    file("archive.json", "96 KB", "2026-12-24 12:08"),
-    file("episodes.parquet", "97 GB", "2026-12-23 17:25"),
-    file("index.csv", "2 MB", "2026-12-22 13:42"),
-    file("metrics.parquet", "468 MB", "2026-12-21 18:59"),
-    file("sample.mp4", "370 MB", "2026-12-20 14:16"),
-    file("tasks.parquet", "52 MB", "2026-12-28 10:33"),
+    file("Lance", "robot.lance/", "—", "—"),
+    file("JSON", "archive.json", "96 KB", "2026-12-24 12:08"),
+    file("Parquet", "episodes.parquet", "97 GB", "2026-12-23 17:25"),
+    file("CSV", "index.csv", "2 MB", "2026-12-22 13:42"),
+    file("Parquet", "metrics.parquet", "468 MB", "2026-12-21 18:59"),
+    file("MP4", "sample.mp4", "370 MB", "2026-12-20 14:16"),
+    file("Parquet", "tasks.parquet", "52 MB", "2026-12-28 10:33"),
 ];
 const PARTS: &[Entry] = &[
-    file("part-0000.parquet", "240 MB", "2026-12-28 10:00"),
-    file("part-0001.parquet", "369 MB", "2026-12-27 15:17"),
-    file("summary.json", "6 KB", "2026-12-26 11:34"),
+    file("Parquet", "part-0000.parquet", "240 MB", "2026-12-28 10:00"),
+    file("Parquet", "part-0001.parquet", "369 MB", "2026-12-27 15:17"),
+    file("JSON", "summary.json", "6 KB", "2026-12-26 11:34"),
 ];
 const VIDEOS: &[Entry] = &[
-    file("front.mp4", "960 MB", "2026-12-28 10:00"),
-    file("wrist.mp4", "524 MB", "2026-12-27 15:17"),
+    file("MP4", "front.mp4", "960 MB", "2026-12-28 10:00"),
+    file("MP4", "wrist.mp4", "524 MB", "2026-12-27 15:17"),
 ];
 
 #[derive(Debug, PartialEq)]
@@ -173,7 +164,8 @@ pub fn list(loc: &Location) -> Listing {
         ("research-archive", SNAPSHOTS) => ARCHIVE_FILES.to_vec(),
         ("production-data", "") => vec![dir("releases/"), dir("restricted/")],
         ("model-weights", "") => vec![dir("checkpoints/"), dir("exports/")],
-        (_, p) if p.ends_with("robot.lance/") => {
+        ("robotics-lab", "datasets/training/robot.lance/")
+        | ("research-archive", "snapshots/2026/robot.lance/") => {
             vec![dir("_indices/"), dir("_versions/"), dir("data/")]
         }
         (_, p) if p.ends_with("videos/") => VIDEOS.to_vec(),
@@ -207,6 +199,11 @@ impl From<rummio_core::Object> for Entry {
             }
         };
         Self {
+            kind: if row.name.ends_with('/') {
+                crate::strings::FOLDER
+            } else {
+                crate::strings::FILE
+            },
             name: row.name.into(),
             size,
             length: row.size,

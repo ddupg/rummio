@@ -493,7 +493,10 @@ impl Workspace {
 
     pub(super) fn selected_target(&self) -> Option<Target> {
         let tab = self.browser.current();
-        let selected = tab.selected.as_ref()?;
+        let name = tab.selected_name();
+        if name.is_empty() && tab.loc.prefix.is_empty() {
+            return None;
+        }
         let (account, revision) = self.browser.account(tab.loc.account).binding.clone()?;
         Some(Target {
             source: Source {
@@ -501,8 +504,78 @@ impl Workspace {
                 revision,
                 bucket: tab.loc.bucket.clone(),
             },
-            key: format!("{}{}", tab.loc.prefix, selected.name),
+            key: format!("{}{}", tab.loc.prefix, name),
         })
+    }
+
+    pub(super) fn data_target(&self) -> Option<(Target, rummio_core::Format)> {
+        let detected = self.browser.current().detected()?;
+        let format = detected.format()?;
+        let mut target = self.selected_target()?;
+        if let rummio_core::Detection::IcebergMetadata(key) = detected {
+            target.key = key.clone();
+        }
+        format.root(&target.key)?;
+        Some((target, format))
+    }
+
+    #[cfg(feature = "parquet")]
+    pub(super) fn detect(
+        &mut self,
+        then: Option<Command>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(client), Some(target)) = (self.cloud.clone(), self.selected_target()) else {
+            return;
+        };
+        self.next_request += 1;
+        let id = self.next_request;
+        let tab = self.browser.current_mut();
+        let name = tab.selected_name().to_owned();
+        let meter = rummio_core::Meter::default();
+        tab.io = meter.clone();
+        let task =
+            tokio::spawn(async move { client.detect(target.source, &target.key, meter).await });
+        tab.detecting = Some(crate::browser::PendingDetection {
+            id,
+            name,
+            abort: task.abort_handle(),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task
+                .await
+                .unwrap_or(Err(rummio_core::Error::Stopped))
+                .map_err(|e| e.to_string());
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    let tab = this.browser.current_mut();
+                    if tab.detecting.as_ref().is_none_or(|d| d.id != id) {
+                        return;
+                    }
+                    let pending = tab.detecting.take().unwrap();
+                    if pending.name != tab.selected_name() {
+                        return;
+                    }
+                    tab.detections.insert(pending.name.clone(), result);
+                    if matches!(tab.sort, Some((Column::Kind, _))) {
+                        tab.filter(tab.filter.clone());
+                    }
+                    if let Some(action) = then
+                        && this.data_target().is_some()
+                        && this.editor.is_none()
+                        && this.preview.is_none()
+                        && !this.saving
+                        && !this.details
+                    {
+                        this.dispatch(action, window, cx);
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     pub(super) fn inspect(&mut self, cx: &mut Context<Self>) {
