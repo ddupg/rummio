@@ -1,3 +1,4 @@
+mod assets;
 mod browser;
 mod regions;
 mod sample;
@@ -10,8 +11,19 @@ use ui::Workspace;
 gpui_kit::actions!(rummio, [Quit]);
 
 fn main() {
-    let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("--import-keychain-accounts") {
+    let mut args = std::env::args();
+    let executable = args.next().unwrap_or_default();
+    let mode = args.next();
+    if mode.as_deref() == Some("--mcp")
+        || std::path::Path::new(&executable).file_name() == Some("rummio-mcp".as_ref())
+    {
+        if let Err(message) = rummio_mcp::run() {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if mode.as_deref() == Some("--import-keychain-accounts") {
         match rummio_core::State::local()
             .and_then(|state| state.import_keychain_accounts(&args.collect::<Vec<_>>()))
         {
@@ -30,7 +42,7 @@ fn main() {
         .expect("create storage runtime");
     let _guard = runtime.enter();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(assets::AppAssets)
         .run(|cx| {
             gpui_kit::init(cx);
             cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);

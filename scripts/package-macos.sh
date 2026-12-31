@@ -2,10 +2,11 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-profile=${1:-release}
+profile=${1:-compact}
 case "$profile" in
-    debug|release) ;;
-    *) echo "Usage: $0 [debug|release]" >&2; exit 2 ;;
+    debug|release|compact) ;;
+    --dmg) profile=compact ;;
+    *) echo "Usage: $0 [debug|release|compact|--dmg]" >&2; exit 2 ;;
 esac
 
 identity=${RUMMIO_SIGN_IDENTITY:-}
@@ -18,15 +19,43 @@ if [[ -z "$identity" || "$identity" == *$'\n'* ]]; then
     exit 1
 fi
 
+if [[ "$profile" == compact ]]; then
+    cargo build --locked --profile compact -p rummio-desktop --features lance,iceberg
+fi
+
 dir="${CARGO_TARGET_DIR:-target}/$profile"
-app="$dir/Rummio.app"
-plist=apps/desktop/Info.plist
-id=$(plutil -extract CFBundleIdentifier raw "$plist")
+stage=$(mktemp -d "$dir/package.XXXXXX")
+cleanup() {
+    if [[ -d "$stage/previous.app" && ! -e "$dir/Rummio.app" ]]; then
+        mv "$stage/previous.app" "$dir/Rummio.app" || return 1
+    fi
+    rm -rf "$stage"
+}
+trap cleanup EXIT
+
+app="$stage/image/Rummio.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$plist" "$app/Contents/Info.plist"
-cp design/macos/Rummio.icns "$app/Contents/Resources/"
-cp "$dir/rummio" "$dir/rummio-mcp" "$app/Contents/MacOS/"
-codesign --force --sign "$identity" --timestamp=none --identifier "$id.mcp" "$app/Contents/MacOS/rummio-mcp"
+cp apps/desktop/Info.plist "$app/Contents/"
+cp apps/desktop/assets/macos/Rummio.icns "$app/Contents/Resources/"
+cp "$dir/rummio" "$app/Contents/MacOS/"
+# Existing agent configurations launch this name directly.
+ln -s rummio "$app/Contents/MacOS/rummio-mcp"
 codesign --force --sign "$identity" --timestamp=none "$app"
 codesign --verify --strict --deep "$app"
-echo "$app"
+
+if [[ "${1:-}" == --dmg ]]; then
+    hdiutil create -quiet -srcfolder "$stage/image" -volname Rummio -fs HFS+ \
+        -format ULMO "$stage/Rummio.dmg"
+    hdiutil verify -quiet "$stage/Rummio.dmg"
+fi
+
+# Publish only verified artifacts. A cancelled signing prompt must leave the last build usable.
+if [[ -e "$dir/Rummio.app" ]]; then
+    mv "$dir/Rummio.app" "$stage/previous.app"
+fi
+mv "$app" "$dir/Rummio.app"
+echo "$dir/Rummio.app"
+if [[ -f "$stage/Rummio.dmg" ]]; then
+    mv "$stage/Rummio.dmg" "$dir/Rummio.dmg"
+    echo "$dir/Rummio.dmg"
+fi

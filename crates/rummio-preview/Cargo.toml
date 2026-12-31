@@ -7,7 +7,7 @@ publish = false
 
 [features]
 iceberg = [
-    "dep:iceberg", "dep:arrow58", "dep:cast58", "dep:schema58", "dep:bytes", "dep:opendal",
+    "dep:iceberg", "dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema", "dep:bytes", "dep:opendal",
     "dep:typetag", "dep:async-trait", "dep:futures-util",
 ]
 lance = [
@@ -15,13 +15,10 @@ lance = [
     "dep:lance-table", "dep:lance-namespace", "dep:arrow59", "dep:cast59", "dep:schema59",
     "dep:object_store", "dep:object_store_opendal", "dep:async-trait", "dep:url", "dep:futures-util",
 ]
-parquet = ["dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema", "dep:parquet", "dep:parquet_opendal", "dep:futures-util"]
+parquet = ["dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema", "dep:parquet", "dep:opendal", "dep:bytes", "dep:futures-util"]
 
 [dependencies]
 iceberg = { version = "0.11", optional = true }
-arrow58 = { package = "arrow-array", version = "58.4", optional = true }
-schema58 = { package = "arrow-schema", version = "58.4", optional = true }
-cast58 = { package = "arrow-cast", version = "58.4", optional = true }
 opendal = { version = "0.60", optional = true }
 bytes = { version = "1", optional = true }
 typetag = { version = "0.2", optional = true }
@@ -42,11 +39,10 @@ url = { version = "2", optional = true }
 rummio-storage.workspace = true
 thiserror.workspace = true
 serde.workspace = true
-arrow-array = { version = "60.2", optional = true }
-arrow-cast = { version = "60.2", optional = true }
-arrow-schema = { version = "60.2", optional = true }
-parquet = { version = "60.2", default-features = false, features = ["async", "arrow", "snap", "zstd", "lz4", "flate2-zlib-rs", "brotli"], optional = true }
-parquet_opendal = { version = "0.11", optional = true }
+arrow-array = { version = "58.4", optional = true }
+arrow-cast = { version = "58.4", optional = true }
+arrow-schema = { version = "58.4", optional = true }
+parquet = { version = "58.4", default-features = false, features = ["async", "arrow", "snap", "zstd", "lz4", "flate2-zlib-rs", "brotli"], optional = true }
 futures-util = { version = "0.3", optional = true }
 
 [dev-dependencies]

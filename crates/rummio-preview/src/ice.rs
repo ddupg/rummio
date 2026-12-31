@@ -1,5 +1,5 @@
 use crate::{Error, Preview, ROWS, Request, selection};
-use {arrow58 as arrays, cast58 as cast, schema58 as types};
+use {arrow_array as arrays, arrow_cast as cast, arrow_schema as types};
 mod batch {
     include!("batch.rs");
 }

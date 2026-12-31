@@ -159,12 +159,7 @@ impl Workspace {
         if name.is_empty() {
             return Err(strings::MISSING_NAME.into());
         }
-        let command = std::env::current_exe()
-            .map_err(|_| strings::BUILD_MCP)?
-            .with_file_name("rummio-mcp");
-        if !command.is_file() {
-            return Err(strings::BUILD_MCP.into());
-        }
+        let command = std::env::current_exe().map_err(|_| strings::MCP_PATH)?;
         let source = Source {
             account,
             revision,
@@ -172,26 +167,41 @@ impl Workspace {
         };
         let preview = self.editor.as_ref().is_some_and(|e| e.preview_access);
         self.saving = true;
-        cx.spawn_in(window,async move|this,cx|{
-            let result=if preview{client.grant_with_preview(source,loc.prefix,name).await}else{client.grant(source,loc.prefix,name).await};
-            let _=cx.update(|window,cx|{
-                let _=this.update(cx,|this,cx|{
-                    this.saving=false;
-                    match result{
-                        Ok((grant,token))=>{
-                            let config=serde_json::json!({"mcpServers":{(grant.name.clone()):{"command":command,"env":{"RUMMIO_GRANT":token}}}});
+        cx.spawn_in(window, async move |this, cx| {
+            let result = if preview {
+                client.grant_with_preview(source, loc.prefix, name).await
+            } else {
+                client.grant(source, loc.prefix, name).await
+            };
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.saving = false;
+                    match result {
+                        Ok((grant, token)) => {
+                            let config = serde_json::json!({
+                                "mcpServers": {(grant.name.clone()): {
+                                    "command": command,
+                                    "args": ["--mcp"],
+                                    "env": {"RUMMIO_GRANT": token}
+                                }}
+                            });
                             cx.write_to_clipboard(ClipboardItem::new_string(config.to_string()));
                             this.grants.push(grant);
-                            this.editor=None;
-                            this.notice=Some(strings::GRANT_CREATED.into());
-                            this.focus.focus(window,cx);
+                            this.editor = None;
+                            this.notice = Some(strings::GRANT_CREATED.into());
+                            this.focus.focus(window, cx);
                         }
-                        Err(error)=>if let Some(e)=&mut this.editor{e.error=Some(error.to_string());}
+                        Err(error) => {
+                            if let Some(e) = &mut this.editor {
+                                e.error = Some(error.to_string());
+                            }
+                        }
                     }
                     cx.notify();
                 });
             });
-        }).detach();
+        })
+        .detach();
         Ok(())
     }
 }

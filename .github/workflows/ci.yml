@@ -22,7 +22,20 @@ jobs:
       - run: rustc --version
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo build --workspace --locked
+      - run: scripts/package-macos.sh debug
+        env:
+          RUMMIO_SIGN_IDENTITY: "-"
+      - name: Check the shared executable and preserve the signed app on failure
+        run: |
+          app=target/debug/Rummio.app
+          test "$(readlink "$app/Contents/MacOS/rummio-mcp")" = rummio
+          if RUMMIO_SIGN_IDENTITY=missing-test-identity scripts/package-macos.sh debug; then
+            exit 1
+          fi
+          codesign --verify --strict --deep "$app"
       - run: cargo test --workspace --locked
+        env:
+          RUMMIO_TEST_APP: ${{ github.workspace }}/target/debug/Rummio.app
 
   lake:
     runs-on: macos-latest

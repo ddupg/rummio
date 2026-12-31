@@ -11,13 +11,13 @@ cargo run --locked
 cargo test --workspace --locked
 ```
 
-For a locally signed app, run `cargo build --release --workspace --locked` and `scripts/package-macos.sh`. The script uses the “Rummio Local Development” identity or the certificate fingerprint in `RUMMIO_SIGN_IDENTITY`.
+Install `protoc` and run `scripts/package-macos.sh` to build `target/compact/Rummio.app` with all preview formats and MCP. Add `--dmg` to create a compressed disk image. The script uses the “Rummio Local Development” signing identity or the certificate fingerprint in `RUMMIO_SIGN_IDENTITY`.
 
 ## Cloud accounts
 
 Add an account and enable the regions you use. If bucket discovery is unavailable, use **+** next to a region to enter a bucket and optional prefix. Favorites stay with their original account. Only use endpoints you trust. Account settings and encrypted credentials live under `~/Library/Application Support/Rummio`. macOS Keychain holds the encryption key. The desktop app and MCP helper each unlock it on first use.
 
-To import credentials saved by earlier builds, run `target/release/Rummio.app/Contents/MacOS/rummio --import-keychain-accounts "Account name"`. The original Keychain entries are preserved.
+To import credentials saved by earlier builds, run `target/compact/Rummio.app/Contents/MacOS/rummio --import-keychain-accounts "Account name"`. The original Keychain entries are preserved.
 
 ## Preview
 
@@ -46,8 +46,8 @@ Each browser tab holds up to 8,192 rows. Sorting and filtering apply to the curr
 
 ## Agent access
 
-Build both binaries with `cargo build --workspace --locked`. Open a cloud folder, choose **Agent access**, then **Grant & copy config**. Keep this configuration private. Each launcher can list and inspect one folder tree over stdio. Account edits invalidate its grants. Use **Revoke** to stop access.
+Open a cloud folder, choose **Agent access**, then **Grant & copy config**. Keep this configuration private. Each launcher runs `rummio --mcp` in a separate process and can list and inspect one folder tree over stdio. Account edits invalidate its grants. Use **Revoke** to stop access.
 
-For previews, build both binaries with `cargo build --locked --workspace --features lance,iceberg` and select **Allow file previews and registered tables** when granting access. This includes future tables under the same folder. The entire table root must be in scope. Pass group names as an array and reuse the returned version when paging.
+For previews, enable the desired formats at build time and select **Allow file previews and registered tables** when granting access. This includes future tables under the same folder. The entire table root must be in scope. Pass group names as an array and reuse the returned version when paging.
 
 A grant allows two concurrent calls, 100 entries per page and one active cursor per session. Storage calls share a daily limit of 1,000 calls and 256 MiB per grant, with up to 4 MiB reserved per call. All agent processes share eight storage slots. Desktop browsing has its own limit.
