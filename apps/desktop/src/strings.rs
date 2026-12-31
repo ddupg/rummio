@@ -139,4 +139,4 @@ pub const AGENT_HINT: &str =
     "This agent can read the folder and its subfolders. Keep the copied MCP configuration private.";
 pub const GRANT_CREATED: &str = "MCP configuration copied. Keep it private.";
 pub const GRANT_EXPIRED: &str = "Expired";
-pub const BUILD_MCP: &str = "Build rummio-mcp next to Rummio before creating a grant.";
+pub const MCP_PATH: &str = "Could not locate the Rummio executable.";

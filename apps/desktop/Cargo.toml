@@ -12,11 +12,12 @@ path = "src/main.rs"
 [dependencies]
 gpui-kit = { version = "1.2", default-features = false, features = ["gpui-pre", "component", "assets"] }
 rummio-core.workspace = true
+rummio-mcp = { path = "../mcp" }
 serde_json.workspace = true
 tokio.workspace = true
 
 [features]
-iceberg = ["parquet", "rummio-core/iceberg"]
-lance = ["parquet", "rummio-core/lance"]
+iceberg = ["parquet", "rummio-core/iceberg", "rummio-mcp/iceberg"]
+lance = ["parquet", "rummio-core/lance", "rummio-mcp/lance"]
 measure = []
-parquet = ["rummio-core/parquet"]
+parquet = ["rummio-core/parquet", "rummio-mcp/parquet"]

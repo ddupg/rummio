@@ -8,8 +8,9 @@ use std::{
     process::{Command, Stdio},
 };
 
-fn server(home: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rummio-mcp"));
+fn server(home: &Path, executable: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(executable);
+    cmd.args(args);
     cmd.env_clear()
         .env("HOME", home)
         .env("RUMMIO_GRANT", "test-grant")
@@ -21,8 +22,22 @@ fn server(home: &Path) -> Command {
 
 #[test]
 fn launch_and_revoke_across_processes() {
+    exercise(Path::new(env!("CARGO_BIN_EXE_rummio-mcp")), &[]);
+    if let Some(app) = std::env::var_os("RUMMIO_TEST_APP") {
+        let bin = Path::new(&app).join("Contents/MacOS");
+        exercise(&bin.join("rummio"), &["--mcp"]);
+        exercise(&bin.join("rummio-mcp"), &[]);
+    }
+}
+
+fn exercise(executable: &Path, args: &[&str]) {
     let home = tempfile::tempdir().unwrap();
-    assert!(!server(home.path()).status().unwrap().success());
+    assert!(
+        !server(home.path(), executable, args)
+            .status()
+            .unwrap()
+            .success()
+    );
     let file = home
         .path()
         .join("Library/Application Support/Rummio/rummio.sqlite3");
@@ -36,7 +51,7 @@ fn launch_and_revoke_across_processes() {
     )
     .unwrap();
     db.execute("INSERT INTO grants(id,digest,name,account,revision,bucket,prefix) VALUES ('g',?1,'agent',?2,1,'test-bucket','allowed/')",params![Sha256::digest(b"test-grant").to_vec(),id]).unwrap();
-    let mut child = server(home.path()).spawn().unwrap();
+    let mut child = server(home.path(), executable, args).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut rpc = |id: u32, method: &str, params: Value| {
