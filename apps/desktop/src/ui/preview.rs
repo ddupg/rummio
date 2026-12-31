@@ -50,7 +50,7 @@ impl Workspace {
         let usage = meter.clone();
         let task = tokio::spawn(async move {
             client
-                .preview_as(target.source, &target.key, format, request, usage)
+                .preview(target.source, &target.key, Some(format), request, usage)
                 .await
         });
         self.preview = Some(Panel {

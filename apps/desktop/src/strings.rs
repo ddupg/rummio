@@ -54,7 +54,6 @@ pub const INVALID_ENDPOINT: &str = "Enter an endpoint without credentials or spa
 pub const INVALID_URI: &str = "Invalid URI";
 pub const I_O: &str = "I/O";
 pub const KEY: &str = "Key";
-pub const LANCE_DIRECTORY: &str = "Lance directory";
 pub const LIST_1: &str = "LIST 1";
 pub const LIST_DENIED: &str = "No permission to list buckets";
 pub const LOCATION: &str = "Location";

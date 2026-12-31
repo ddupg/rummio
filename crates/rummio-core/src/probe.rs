@@ -37,10 +37,10 @@ impl Client {
     }
 }
 
-async fn file(store: &Store, _bucket: &str, key: &str) -> Result<Detection, Error> {
+pub(super) async fn binary_format(store: &Store, key: &str) -> Result<Option<Format>, Error> {
     let props = store.stat(key).await?;
     if props.size < 12 {
-        return Ok(Detection::Unknown);
+        return Ok(None);
     }
     let tail = store
         .reader(key, &props)
@@ -49,25 +49,31 @@ async fn file(store: &Store, _bucket: &str, key: &str) -> Result<Detection, Erro
         .await
         .map_err(rummio_storage::Error::from)?
         .to_bytes();
-    let format = match tail.as_ref() {
-        [.., b'P', b'A', b'R', b'1'] => {
-            let footer = parquet_footer(&tail[..4], props.size)?;
+    match tail.as_ref() {
+        [a, b, c, d, b'P', b'A', b'R', b'1'] => {
+            let footer = parquet_footer([*a, *b, *c, *d], props.size)?;
             preview::validate_parquet(store, key, &props, footer).await?;
-            Format::Parquet
+            Ok(Some(Format::Parquet))
         }
         #[cfg(feature = "lance")]
         [.., b'L', b'A', b'N', b'C'] => {
             preview::validate_physical(store, key, &props).await?;
-            Format::LanceFile
+            Ok(Some(Format::LanceFile))
         }
-        #[cfg(feature = "iceberg")]
-        _ if Format::Iceberg.root(key).is_some() => {
-            preview::validate_iceberg(store, _bucket, key).await?;
-            Format::Iceberg
-        }
-        _ => return Ok(Detection::Unknown),
-    };
-    Ok(Detection::Identified(format))
+        _ => Ok(None),
+    }
+}
+
+async fn file(store: &Store, _bucket: &str, key: &str) -> Result<Detection, Error> {
+    if let Some(format) = binary_format(store, key).await? {
+        return Ok(Detection::Identified(format));
+    }
+    #[cfg(feature = "iceberg")]
+    if Format::Iceberg.root(key).is_some() {
+        preview::validate_iceberg(store, _bucket, key).await?;
+        return Ok(Detection::Identified(Format::Iceberg));
+    }
+    Ok(Detection::Unknown)
 }
 
 async fn folder(_store: &Store, _bucket: &str, _root: &str) -> Result<Detection, Error> {
@@ -142,8 +148,8 @@ fn never_select_an_iceberg_snapshot_by_name_or_listing_order() {
     );
 }
 
-fn parquet_footer(length: &[u8], size: u64) -> Result<usize, Error> {
-    let len = u32::from_le_bytes(length.try_into().map_err(|_| preview::Error::Format)?) as u64;
+fn parquet_footer(length: [u8; 4], size: u64) -> Result<usize, Error> {
+    let len = u32::from_le_bytes(length) as u64;
     if len == 0 || len + 12 > size {
         return Err(preview::Error::Format.into());
     }
@@ -156,11 +162,11 @@ fn parquet_footer(length: &[u8], size: u64) -> Result<usize, Error> {
 
 #[test]
 fn parquet_probe_bounds_footer_before_requesting_it() {
-    assert_eq!(parquet_footer(&80u32.to_le_bytes(), 92).unwrap(), 88);
-    assert!(parquet_footer(&0u32.to_le_bytes(), 100).is_err());
-    assert!(parquet_footer(&81u32.to_le_bytes(), 92).is_err());
+    assert_eq!(parquet_footer(80u32.to_le_bytes(), 92).unwrap(), 88);
+    assert!(parquet_footer(0u32.to_le_bytes(), 100).is_err());
+    assert!(parquet_footer(81u32.to_le_bytes(), 92).is_err());
     assert!(matches!(
-        parquet_footer(&u32::MAX.to_le_bytes(), u64::MAX),
+        parquet_footer(u32::MAX.to_le_bytes(), u64::MAX),
         Err(Error::Budget)
     ));
 }

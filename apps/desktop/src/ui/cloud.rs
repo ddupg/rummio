@@ -509,28 +509,23 @@ impl Workspace {
     }
 
     pub(super) fn data_target(&self) -> Option<(Target, rummio_core::Format)> {
-        use rummio_core::{Detection, Format};
-        let tab = self.browser.current();
+        let detected = self.browser.current().detected()?;
+        let format = detected.format()?;
         let mut target = self.selected_target()?;
-        #[cfg(feature = "parquet")]
-        if tab.detecting.is_some() {
-            return None;
+        if let rummio_core::Detection::IcebergMetadata(key) = detected {
+            target.key = key.clone();
         }
-        let format = match tab.detections.get(tab.selected_name()) {
-            Some(Ok(Detection::Identified(format))) => *format,
-            Some(Ok(Detection::IcebergMetadata(key))) => {
-                target.key = key.clone();
-                Format::Iceberg
-            }
-            Some(_) => return None,
-            None => Format::hint(&target.key)?,
-        };
         format.root(&target.key)?;
         Some((target, format))
     }
 
     #[cfg(feature = "parquet")]
-    pub(super) fn detect(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn detect(
+        &mut self,
+        then: Option<Command>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(client), Some(target)) = (self.cloud.clone(), self.selected_target()) else {
             return;
         };
@@ -547,25 +542,36 @@ impl Workspace {
             name,
             abort: task.abort_handle(),
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = task
                 .await
                 .unwrap_or(Err(rummio_core::Error::Stopped))
                 .map_err(|e| e.to_string());
-            let _ = this.update(cx, |this, cx| {
-                for tab in &mut this.browser.tabs {
-                    if tab.detecting.as_ref().is_some_and(|d| d.id == id) {
-                        let pending = tab.detecting.take().unwrap();
-                        if pending.name == tab.selected_name() {
-                            tab.detections.insert(pending.name.clone(), result);
-                            if matches!(tab.sort, Some((Column::Kind, _))) {
-                                tab.filter(tab.filter.clone());
-                            }
-                        }
-                        cx.notify();
-                        break;
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    let tab = this.browser.current_mut();
+                    if tab.detecting.as_ref().is_none_or(|d| d.id != id) {
+                        return;
                     }
-                }
+                    let pending = tab.detecting.take().unwrap();
+                    if pending.name != tab.selected_name() {
+                        return;
+                    }
+                    tab.detections.insert(pending.name.clone(), result);
+                    if matches!(tab.sort, Some((Column::Kind, _))) {
+                        tab.filter(tab.filter.clone());
+                    }
+                    if let Some(action) = then
+                        && this.data_target().is_some()
+                        && this.editor.is_none()
+                        && this.preview.is_none()
+                        && !this.saving
+                        && !this.details
+                    {
+                        this.dispatch(action, window, cx);
+                    }
+                    cx.notify();
+                });
             });
         })
         .detach();

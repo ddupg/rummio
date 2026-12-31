@@ -541,27 +541,36 @@ mod tests {
             state.change(Remove(group)),
             Err(Error::CatalogOccupied)
         ));
-        let add = |s: &str, source: Source, k: &str| {
-            state.change(Register(
-                path(s),
-                source,
-                k.into(),
-                crate::Format::hint(k).unwrap(),
-            ))
+        use crate::Format;
+        let add = |s: &str, source: Source, k: &str, format| {
+            state.change(Register(path(s), source, k.into(), format))
         };
-        add("team/train/a", src.clone(), "owned/a.lance/").unwrap();
+        add("team/train/a", src.clone(), "owned/a.lance/", Format::Lance).unwrap();
         assert!(matches!(
             state.change(Group(path("team/train/a"))),
             Err(Error::CatalogConflict)
         ));
-        add("team/train/b", source_for(&account_b), "owned/a.lance/").unwrap();
+        add(
+            "team/train/b",
+            source_for(&account_b),
+            "owned/a.lance/",
+            Format::Lance,
+        )
+        .unwrap();
         add(
             "team/train/shared",
             src.clone(),
             "owned/metadata/1.metadata.json",
+            Format::Iceberg,
         )
         .unwrap();
-        add("team/train/out", src.clone(), "owned2/a.lance/").unwrap();
+        add(
+            "team/train/out",
+            src.clone(),
+            "owned2/a.lance/",
+            Format::Lance,
+        )
+        .unwrap();
         let table = state
             .catalog()
             .unwrap()
@@ -764,15 +773,22 @@ mod tests {
             .unwrap();
         let agent = client.agent(&token);
         let desktop = client
-            .preview_as(
+            .preview(
                 source,
                 &key,
-                format,
+                Some(format),
                 preview::Request::default(),
                 Meter::default(),
             )
             .await
             .unwrap();
+        if matches!(format, crate::Format::LanceFile | crate::Format::Parquet) {
+            let standalone = agent
+                .preview_file(key.clone(), Default::default())
+                .await
+                .unwrap();
+            assert_eq!(desktop.rows, standalone.rows);
+        }
         let mcp = agent
             .sample(
                 &namespace,
@@ -807,6 +823,7 @@ mod tests {
                 .preview(
                     source_for(&a),
                     &key,
+                    Some(crate::Format::Iceberg),
                     preview::Request {
                         offset,
                         columns: vec![0, 1],
@@ -838,6 +855,7 @@ mod tests {
                 .preview(
                     source_for(&a),
                     &key,
+                    Some(crate::Format::Iceberg),
                     preview::Request {
                         version: Some("different".into()),
                         ..Default::default()
@@ -862,6 +880,11 @@ mod tests {
                 .preview(
                     source_for(&a),
                     &key,
+                    Some(if physical {
+                        crate::Format::LanceFile
+                    } else {
+                        crate::Format::Lance
+                    }),
                     preview::Request {
                         offset,
                         columns: vec![0, 1],
@@ -895,6 +918,11 @@ mod tests {
                 .preview(
                     source_for(&a),
                     &key,
+                    Some(if physical {
+                        crate::Format::LanceFile
+                    } else {
+                        crate::Format::Lance
+                    }),
                     preview::Request {
                         offset: 100,
                         columns: vec![0],
@@ -922,6 +950,7 @@ mod tests {
                 .preview(
                     source_for(&a),
                     &key,
+                    Some(crate::Format::Parquet),
                     preview::Request {
                         offset,
                         version: version.clone(),
@@ -946,6 +975,7 @@ mod tests {
             .preview(
                 source_for(&a),
                 &key,
+                Some(crate::Format::Parquet),
                 preview::Request {
                     columns: vec![3],
                     offset: 0,
@@ -962,6 +992,7 @@ mod tests {
             .preview(
                 source_for(&a),
                 &key,
+                Some(crate::Format::Parquet),
                 preview::Request {
                     columns: vec![0],
                     offset: 100,

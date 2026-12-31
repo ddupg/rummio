@@ -399,22 +399,13 @@ impl Client {
         &self,
         source: Source,
         key: &str,
+        format: Option<Format>,
         request: preview::Request,
         meter: Meter,
     ) -> Result<preview::Preview, Error> {
-        let format = Format::hint(key).ok_or(preview::Error::Format)?;
-        self.preview_as(source, key, format, request, meter).await
-    }
-
-    pub async fn preview_as(
-        &self,
-        source: Source,
-        key: &str,
-        format: Format,
-        request: preview::Request,
-        meter: Meter,
-    ) -> Result<preview::Preview, Error> {
-        format.root(key).ok_or(preview::Error::Format)?;
+        if let Some(format) = format {
+            format.root(key).ok_or(preview::Error::Format)?;
+        }
         let _permit = self.permits.acquire().await.map_err(|_| Error::Stopped)?;
         #[cfg(feature = "iceberg")]
         let bucket = source.bucket.clone();
@@ -422,7 +413,13 @@ impl Client {
             .store(source, meter.clone().capped(preview::MAX_BYTES))
             .await?;
         let result = timeout(Duration::from_secs(45), async {
-            match format {
+            let format = match format {
+                Some(format) => format,
+                None => probe::binary_format(&store, key)
+                    .await?
+                    .ok_or(preview::Error::Format)?,
+            };
+            let page = match format {
                 #[cfg(feature = "lance")]
                 Format::Lance => preview::dataset(&store, key, request).await,
                 #[cfg(feature = "lance")]
@@ -432,7 +429,8 @@ impl Client {
                 Format::Parquet => preview::parquet(&store, key, request).await,
                 #[cfg(not(all(feature = "iceberg", feature = "lance")))]
                 _ => Err(preview::Error::Format),
-            }
+            };
+            page.map_err(Error::from)
         })
         .await
         .map_err(|_| rummio_storage::Error::Timeout)?;
@@ -440,6 +438,6 @@ impl Client {
         if meter.usage().bytes > preview::MAX_BYTES {
             return Err(Error::Budget);
         }
-        Ok(result?)
+        result
     }
 }

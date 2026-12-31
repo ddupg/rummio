@@ -262,7 +262,6 @@ impl Workspace {
             Form::Register => {
                 let (target, format) = self
                     .data_target()
-                    .filter(|(_, format)| self.browser.current().can_register(*format))
                     .ok_or("Select a table or detect the file format first.")?;
                 Change::Register(path, target.source, target.key, format)
             }

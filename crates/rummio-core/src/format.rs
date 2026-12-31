@@ -9,24 +9,6 @@ pub enum Format {
 }
 
 impl Format {
-    pub fn hint(key: &str) -> Option<Self> {
-        if key.ends_with("metadata.json") {
-            return Some(Self::Iceberg);
-        }
-        let ext = key.strip_suffix('/').unwrap_or(key).rsplit_once('.')?.1;
-        if ext.eq_ignore_ascii_case("lance") {
-            Some(if key.ends_with('/') {
-                Self::Lance
-            } else {
-                Self::LanceFile
-            })
-        } else if !key.ends_with('/') && ext.eq_ignore_ascii_case("parquet") {
-            Some(Self::Parquet)
-        } else {
-            None
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Lance | Self::LanceFile => "Lance",
@@ -60,4 +42,14 @@ pub enum Detection {
     IcebergMetadata(String),
     ChooseMetadata,
     Unknown,
+}
+
+impl Detection {
+    pub fn format(&self) -> Option<Format> {
+        match self {
+            Self::Identified(format) => Some(*format),
+            Self::IcebergMetadata(_) => Some(Format::Iceberg),
+            Self::ChooseMetadata | Self::Unknown => None,
+        }
+    }
 }

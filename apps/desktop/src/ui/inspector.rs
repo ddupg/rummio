@@ -36,17 +36,13 @@ impl Workspace {
             .map(|(_, format)| format.label())
             .or_else(|| tab.selected.as_ref().map(|entry| tab.kind(entry)))
             .unwrap_or(crate::strings::FOLDER);
+        let can_probe = cfg!(feature = "parquet")
+            && self.selected_target().is_some()
+            && (!key.ends_with('/') || cfg!(any(feature = "lance", feature = "iceberg")));
         let info = match tab.selected.as_ref() {
             None => crate::strings::CURRENT_LOCATION.to_string(),
-            Some(e) if tab.detections.contains_key(name) => {
-                if e.folder() {
-                    crate::strings::FOLDER.to_owned()
-                } else {
-                    e.size.to_string()
-                }
-            }
-            Some(e) if e.folder() && kind == "Lance" => crate::strings::LANCE_DIRECTORY.into(),
-            Some(e) if e.folder() => kind.into(),
+            Some(e) if e.folder() => e.kind.into(),
+            Some(e) if data.is_some() => e.size.to_string(),
             Some(e) => format!("{} · {}", kind, e.size),
         };
         let section = |title| {
@@ -133,9 +129,7 @@ impl Workspace {
             )
             .map(|el| {
                 #[cfg(feature = "parquet")]
-                if self.selected_target().is_some()
-                    && (!key.ends_with('/') || cfg!(any(feature = "lance", feature = "iceberg")))
-                {
+                if can_probe {
                     use rummio_core::{Detection, Format};
                     if tab.detecting.is_some() {
                         return el.child(
@@ -205,23 +199,22 @@ impl Workspace {
                 }
                 el
             })
-            .map(|el| {
-                #[cfg(feature = "parquet")]
-                if data.as_ref().is_some_and(|(_, format)| format.available()) {
-                    return el.child(
-                        button("eye", crate::strings::PREVIEW)
-                            .mt(px(9.))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(p.tint))
-                            .on_click(Self::click(Command::Preview, cx)),
-                    );
-                }
-                el
-            })
             .when(
-                data.as_ref()
-                    .is_some_and(|(_, format)| tab.can_register(*format)),
+                can_probe && (data.is_some() || !tab.detections.contains_key(name)),
                 |el| {
+                    #[cfg(feature = "parquet")]
+                    let el = {
+                        if tab.detecting.is_some() {
+                            return el;
+                        }
+                        el.child(
+                            button("eye", crate::strings::PREVIEW)
+                                .mt(px(9.))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(p.tint))
+                                .on_click(Self::click(Command::Preview, cx)),
+                        )
+                    };
                     el.child(
                         button("plus", "Add to Catalog…")
                             .mt(px(9.))

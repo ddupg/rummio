@@ -212,14 +212,12 @@ impl Tab {
             .map_or("", |entry| entry.name.as_ref())
     }
 
-    pub fn can_register(&self, format: rummio_core::Format) -> bool {
-        use rummio_core::{Detection, Format};
-        match self.detections.get(self.selected_name()) {
-            Some(Ok(Detection::Identified(found))) => *found == format,
-            Some(Ok(Detection::IcebergMetadata(_))) => format == Format::Iceberg,
-            Some(_) => false,
-            None => matches!(format, Format::Lance | Format::Iceberg),
+    pub fn detected(&self) -> Option<&rummio_core::Detection> {
+        #[cfg(feature = "parquet")]
+        if self.detecting.is_some() {
+            return None;
         }
+        self.detections.get(self.selected_name())?.as_ref().ok()
     }
 
     fn clear_detections(&mut self) {
@@ -375,13 +373,11 @@ impl Tab {
 }
 
 fn entry_kind(entry: &Entry, detections: &Detections) -> &'static str {
-    use rummio_core::Detection;
-    match detections.get(entry.name.as_ref()) {
-        Some(Ok(Detection::Identified(format))) => format.label(),
-        Some(Ok(Detection::IcebergMetadata(_))) => "Iceberg",
-        Some(_) => entry.basic_kind(),
-        None => entry.kind(),
-    }
+    detections
+        .get(entry.name.as_ref())
+        .and_then(|r| r.as_ref().ok())
+        .and_then(rummio_core::Detection::format)
+        .map_or(entry.kind, rummio_core::Format::label)
 }
 
 pub struct Browser {
@@ -727,40 +723,61 @@ mod tests {
     }
 
     #[test]
-    fn detection_overrides_a_misleading_name_for_the_current_listing_only() {
+    fn only_confirmed_formats_affect_types_and_actions_on_this_page() {
         use rummio_core::{Detection, Format};
         let mut tab = Tab::new(Location::new(AccountId(7), "example", ""));
         tab.append(
-            ["logs.lance", "records/", "text.parquet"]
-                .into_iter()
-                .map(|name| rummio_core::Object {
-                    name: name.into(),
-                    size: (!name.ends_with('/')).then_some(100),
-                    modified: None,
-                    etag: None,
-                })
-                .collect(),
+            [
+                "logs.lance",
+                "records.lance/",
+                "text.parquet",
+                "v1.metadata.json",
+                "no-extension",
+            ]
+            .into_iter()
+            .map(|name| rummio_core::Object {
+                name: name.into(),
+                size: (!name.ends_with('/')).then_some(100),
+                modified: None,
+                etag: None,
+            })
+            .collect(),
         );
-        assert_eq!(tab.kind(&tab.rows[0]), "Lance");
+        for row in &tab.rows {
+            tab.selected = Some(row.clone());
+            assert_eq!(
+                tab.kind(row),
+                if row.folder() {
+                    crate::strings::FOLDER
+                } else {
+                    crate::strings::FILE
+                }
+            );
+            assert!(tab.detected().is_none());
+        }
         tab.selected = Some(tab.rows[0].clone());
-        assert!(!tab.can_register(Format::LanceFile));
-        assert!(!tab.can_register(Format::Parquet));
         tab.detections.insert(
             "logs.lance".into(),
             Ok(Detection::Identified(Format::Parquet)),
         );
         tab.detections
-            .insert("records/".into(), Ok(Detection::Identified(Format::Lance)));
+            .insert("records.lance/".into(), Ok(Detection::Unknown));
         tab.detections
-            .insert("text.parquet".into(), Ok(Detection::Unknown));
+            .insert("text.parquet".into(), Err("Access denied".into()));
+        tab.detections.insert(
+            "no-extension".into(),
+            Ok(Detection::Identified(Format::LanceFile)),
+        );
         tab.sort_by(Column::Kind);
-        assert_eq!(tab.kind(&tab.rows[0]), "Lance");
+        assert_eq!(tab.kind(&tab.rows[0]), crate::strings::FOLDER);
         assert_eq!(tab.kind(&tab.rows[1]), crate::strings::FILE);
-        assert_eq!(tab.kind(&tab.rows[2]), "Parquet");
-        assert!(tab.can_register(Format::Parquet));
-        assert!(!tab.can_register(Format::LanceFile));
-        tab.selected = Some(tab.rows[1].clone());
-        assert!(!tab.can_register(Format::Parquet));
+        assert_eq!(tab.kind(&tab.rows[2]), crate::strings::FILE);
+        assert_eq!(tab.kind(&tab.rows[3]), "Lance");
+        assert_eq!(tab.kind(&tab.rows[4]), "Parquet");
+        assert_eq!(
+            tab.detected().and_then(Detection::format),
+            Some(Format::Parquet)
+        );
         tab.refresh();
         assert!(tab.detections.is_empty());
     }

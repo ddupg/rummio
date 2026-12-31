@@ -309,11 +309,10 @@ impl Agent {
         key: String,
         request: crate::preview::Request,
     ) -> Result<crate::preview::Preview, Error> {
-        if key.ends_with('/') || key.ends_with("metadata.json") {
+        if key.ends_with('/') {
             return Err(Error::Forbidden);
         }
-        let format = crate::Format::hint(&key).ok_or(crate::preview::Error::Format)?;
-        self.read_preview(key, format, request, None).await
+        self.read_preview(key, request, None).await
     }
     #[cfg(feature = "parquet")]
     pub async fn sample(
@@ -323,27 +322,34 @@ impl Agent {
         request: crate::preview::Request,
     ) -> Result<crate::preview::Preview, Error> {
         let table = self.table(namespace, name).await?;
-        self.read_preview(table.location, table.format, request, Some(table.source))
+        self.read_preview(table.location, request, Some((table.source, table.format)))
             .await
     }
     #[cfg(feature = "parquet")]
     async fn read_preview(
         &self,
         key: String,
-        format: crate::Format,
         request: crate::preview::Request,
-        source: Option<Source>,
+        registered: Option<(Source, crate::Format)>,
     ) -> Result<crate::preview::Preview, Error> {
         let lease = self.lease(key.clone()).await?;
-        if !lease.grant.preview || source.as_ref().is_some_and(|s| s != &lease.source) {
+        if !lease.grant.preview {
             return Err(Error::Forbidden);
         }
-        lease
-            .grant
-            .check(format.root(&key).ok_or(Error::Forbidden)?)?;
+        let format = if let Some((source, format)) = registered {
+            if source != lease.source {
+                return Err(Error::Forbidden);
+            }
+            lease
+                .grant
+                .check(format.root(&key).ok_or(Error::Forbidden)?)?;
+            Some(format)
+        } else {
+            None
+        };
         let out = self
             .client
-            .preview_as(
+            .preview(
                 lease.source.clone(),
                 &key,
                 format,

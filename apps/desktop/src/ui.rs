@@ -300,6 +300,11 @@ impl Workspace {
             }
             return;
         }
+        #[cfg(feature = "parquet")]
+        if matches!(cmd, Cancel) && self.browser.current_mut().detecting.take().is_some() {
+            cx.notify();
+            return;
+        }
         if matches!(cmd, Cancel)
             && self.editor.is_none()
             && !self.details
@@ -321,6 +326,12 @@ impl Workspace {
         self.editor = None;
         self.focus.focus(window, cx);
         self.details = matches!(cmd, Details) && !self.details;
+        #[cfg(feature = "parquet")]
+        if matches!(cmd, Preview | Catalog(catalog::Form::Register)) && self.data_target().is_none()
+        {
+            self.detect(Some(cmd), window, cx);
+            return;
+        }
         let browser = &mut self.browser;
         match cmd {
             Focus(i) => browser.focus(i),
@@ -342,7 +353,7 @@ impl Workspace {
             Discover(id) => self.discover(id, cx),
             Properties => self.inspect(cx),
             #[cfg(feature = "parquet")]
-            Detect => self.detect(cx),
+            Detect => self.detect(None, window, cx),
             #[cfg(feature = "parquet")]
             Preview => self.show_preview(Default::default(), cx),
             More => browser.current_mut().advance(),
@@ -525,11 +536,11 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.load_visible(cx);
         #[cfg(feature = "parquet")]
-        for tab in &mut self.browser.tabs {
+        for (index, tab) in self.browser.tabs.iter_mut().enumerate() {
             if tab
                 .detecting
                 .as_ref()
-                .is_some_and(|d| d.name != tab.selected_name())
+                .is_some_and(|d| index != self.browser.active || d.name != tab.selected_name())
             {
                 tab.detecting = None;
             }
