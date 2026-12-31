@@ -9,16 +9,6 @@ case "$profile" in
     *) echo "Usage: $0 [debug|release|compact|--dmg]" >&2; exit 2 ;;
 esac
 
-identity=${RUMMIO_SIGN_IDENTITY:-}
-if [[ -z "$identity" ]]; then
-    identity=$(security find-identity -p codesigning |
-        awk '/"Rummio Local Development"/ { print $2 }' | sort -u)
-fi
-if [[ -z "$identity" || "$identity" == *$'\n'* ]]; then
-    echo "Set RUMMIO_SIGN_IDENTITY to a signing certificate fingerprint." >&2
-    exit 1
-fi
-
 if [[ "$profile" == compact ]]; then
     cargo build --locked --profile compact -p rummio-desktop --features lance,iceberg
 fi
@@ -58,7 +48,7 @@ cp LICENSE "$app/Contents/Resources/LICENSE.txt"
 cp "$build/rummio" "$app/Contents/MacOS/"
 # Existing agent configurations launch this name directly.
 ln -s rummio "$app/Contents/MacOS/rummio-mcp"
-codesign --force --sign "$identity" --timestamp=none "$app"
+codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict --deep "$app"
 
 if [[ "${1:-}" == --dmg ]]; then
@@ -75,7 +65,7 @@ if [[ "${1:-}" == --dmg ]]; then
     hdiutil verify "$stage/Rummio.dmg" >/dev/null
 fi
 
-# Publish only verified artifacts. A cancelled signing prompt must leave the last build usable.
+# Keep the last build until the new artifacts pass verification.
 if [[ -e "$dir/Rummio.app" ]]; then
     mv "$dir/Rummio.app" "$stage/previous.app"
 fi
