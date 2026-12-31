@@ -47,9 +47,14 @@ codesign --force --sign "$identity" --timestamp=none "$app"
 codesign --verify --strict --deep "$app"
 
 if [[ "${1:-}" == --dmg ]]; then
-    hdiutil create -quiet -srcfolder "$stage/image" -volname Rummio -fs HFS+ \
-        -format ULMO "$stage/Rummio.dmg"
-    hdiutil verify -quiet "$stage/Rummio.dmg"
+    if diskutil image create from --help >/dev/null 2>&1; then
+        diskutil image create from --format ULMO --volumeName Rummio \
+            "$stage/image" "$stage/Rummio.dmg"
+    else
+        hdiutil create -srcfolder "$stage/image" -volname Rummio -fs HFS+ \
+            -format ULMO "$stage/Rummio.dmg"
+    fi
+    hdiutil verify "$stage/Rummio.dmg" >/dev/null
 fi
 
 # Publish only verified artifacts. A cancelled signing prompt must leave the last build usable.
