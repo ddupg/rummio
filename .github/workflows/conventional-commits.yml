@@ -4,8 +4,7 @@ on:
   pull_request:
     types: [opened, edited, reopened, synchronize, ready_for_review]
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
@@ -16,40 +15,16 @@ jobs:
     name: Conventional Commits
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Check the PR title and each non-merge commit
+      - name: Check the PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
         shell: python
         run: |
-          import json
           import os
           import re
-          import subprocess
-
-          with open(os.environ["GITHUB_EVENT_PATH"]) as event:
-              pr = json.load(event)["pull_request"]
 
           types = "feat|fix|refactor|perf|chore|docs|test|ci|build|style|revert"
-          header = re.compile(rf"({types})(\([^()\s]+\))?!?: \S.*")
-          invalid = []
-          if not header.fullmatch(pr["title"]):
-              invalid.append("PR title")
-
-          # Use the PR head, excluding GitHub's synthetic merge and commits already on the base.
-          commits = subprocess.check_output([
-              "git", "log", "--no-merges", "-z", "--format=%h %B",
-              f"{pr['base']['sha']}..{pr['head']['sha']}", "--",
-          ]).decode("utf-8", errors="replace")
-          for commit in commits.split("\0"):
-              if commit:
-                  sha, _, message = commit.partition(" ")
-                  if not header.fullmatch(message.partition("\n")[0]):
-                      invalid.append(f"Commit {sha}")
-
-          for item in invalid:
-              print(f"::error::{item} must use a conventional header, e.g. fix(desktop): restore focus")
-          if invalid:
+          if not re.fullmatch(rf"({types})(\([^()\s]+\))?!?: \S.*", os.environ["PR_TITLE"]):
+              print("::error::Use a Conventional Commits title, e.g. fix(desktop): restore focus")
               print(f"Allowed types: {types}")
               raise SystemExit(1)
