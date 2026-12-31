@@ -28,21 +28,25 @@ impl Workspace {
                     )
                     .child(self.tool("x", crate::strings::HIDE_INSPECTOR, Command::Inspector, cx)),
             );
-        let kind = tab
-            .selected
-            .as_ref()
-            .map(|entry| entry.kind())
-            .unwrap_or(crate::strings::FOLDER);
-        let name = tab.selected.as_ref().map(|e| e.name.as_ref()).unwrap_or("");
+        let name = tab.selected_name();
+        let data = self.data_target();
         let key = format!("{}{}", loc.prefix, name);
+        let kind = data
+            .as_ref()
+            .map(|(_, format)| format.label())
+            .or_else(|| tab.selected.as_ref().map(|entry| tab.kind(entry)))
+            .unwrap_or(crate::strings::FOLDER);
         let info = match tab.selected.as_ref() {
             None => crate::strings::CURRENT_LOCATION.to_string(),
-            Some(e) if e.folder() => if kind == "Lance" {
-                crate::strings::LANCE_DIRECTORY
-            } else {
-                kind
+            Some(e) if tab.detections.contains_key(name) => {
+                if e.folder() {
+                    crate::strings::FOLDER.to_owned()
+                } else {
+                    e.size.to_string()
+                }
             }
-            .into(),
+            Some(e) if e.folder() && kind == "Lance" => crate::strings::LANCE_DIRECTORY.into(),
+            Some(e) if e.folder() => kind.into(),
             Some(e) => format!("{} · {}", kind, e.size),
         };
         let section = |title| {
@@ -112,50 +116,100 @@ impl Workspace {
                                         cx,
                                     )),
                             )
-                            .when_else(
-                                tab.selected.as_ref().is_some_and(|e| e.folder()),
-                                |el| {
-                                    let mut target = loc.clone();
-                                    target.prefix.push_str(name);
-                                    el.child(
-                                        button("folder-open", crate::strings::OPEN)
-                                            .cursor_pointer()
-                                            .hover(move |s| s.bg(p.tint))
-                                            .on_click(Self::click(
-                                                Command::Navigate(self.browser.active, target),
-                                                cx,
-                                            )),
-                                    )
-                                },
-                                |el| {
-                                    #[cfg(feature = "parquet")]
-                                    if self.inspection_target().is_some()
-                                        && (name.to_ascii_lowercase().ends_with(".parquet")
-                                            || cfg!(feature = "lance") && kind == "Lance"
-                                            || cfg!(feature = "iceberg") && kind == "Iceberg")
-                                    {
-                                        return el.child(
-                                            button("eye", crate::strings::PREVIEW)
-                                                .cursor_pointer()
-                                                .hover(move |s| s.bg(p.tint))
-                                                .on_click(Self::click(Command::Preview, cx)),
-                                        );
-                                    }
-                                    el.child(button("eye", crate::strings::PREVIEW).tooltip(
-                                        |w, cx| {
-                                            Tooltip::new(crate::strings::PREVIEW_UNAVAILABLE)
-                                                .build(w, cx)
-                                        },
-                                    ))
-                                },
-                            ),
+                            .when(tab.selected.as_ref().is_some_and(|e| e.folder()), |el| {
+                                let mut target = loc.clone();
+                                target.prefix.push_str(name);
+                                el.child(
+                                    button("folder-open", crate::strings::OPEN)
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(p.tint))
+                                        .on_click(Self::click(
+                                            Command::Navigate(self.browser.active, target),
+                                            cx,
+                                        )),
+                                )
+                            }),
                     ),
             )
             .map(|el| {
-                #[cfg(feature = "lance")]
-                if name.ends_with(".lance/") && self.selected_target().is_some() {
+                #[cfg(feature = "parquet")]
+                if self.selected_target().is_some()
+                    && (!key.ends_with('/') || cfg!(any(feature = "lance", feature = "iceberg")))
+                {
+                    use rummio_core::{Detection, Format};
+                    if tab.detecting.is_some() {
+                        return el.child(
+                            button("search", "Detecting…")
+                                .mt(px(9.))
+                                .text_color(p.quiet),
+                        );
+                    }
+                    let result = tab.detections.get(name);
+                    if result.is_some()
+                        && let Some((_, format)) = &data
+                    {
+                        let text = match format {
+                            Format::Lance => "Lance dataset",
+                            Format::LanceFile => "Lance file · physical rows",
+                            Format::Parquet => "Parquet file",
+                            Format::Iceberg => "Iceberg · fixed metadata",
+                        };
+                        return el.child(
+                            row()
+                                .mt(px(9.))
+                                .gap(px(6.))
+                                .child(icon("check", 15., p.blue))
+                                .child(label(text).flex_1())
+                                .child(self.tool(
+                                    "refresh-cw",
+                                    "Detect again",
+                                    Command::Detect,
+                                    cx,
+                                )),
+                        );
+                    }
+                    let title = if result.is_some() {
+                        "Detect again"
+                    } else {
+                        "Detect format"
+                    };
+                    let mut el = el.child(
+                        button("search", title)
+                            .mt(px(9.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(p.tint))
+                            .on_click(Self::click(Command::Detect, cx)),
+                    );
+                    let status = div().mt(px(8.)).text_color(p.quiet);
+                    let text = match result {
+                        Some(Ok(Detection::ChooseMetadata)) => {
+                            let mut loc = loc.clone();
+                            loc.prefix = format!("{key}metadata/");
+                            el = el.child(
+                                button("folder-open", "Open metadata")
+                                    .mt(px(9.))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(p.tint))
+                                    .on_click(Self::click(
+                                        Command::Navigate(self.browser.active, loc),
+                                        cx,
+                                    )),
+                            );
+                            "Select a metadata.json file to choose an Iceberg snapshot."
+                        }
+                        Some(Ok(Detection::Unknown)) => "No supported format detected.",
+                        Some(Err(error)) => return el.child(status.child(error.clone())),
+                        _ => return el,
+                    };
+                    return el.child(status.child(text));
+                }
+                el
+            })
+            .map(|el| {
+                #[cfg(feature = "parquet")]
+                if data.as_ref().is_some_and(|(_, format)| format.available()) {
                     return el.child(
-                        button("eye", "Preview dataset")
+                        button("eye", crate::strings::PREVIEW)
                             .mt(px(9.))
                             .cursor_pointer()
                             .hover(move |s| s.bg(p.tint))
@@ -165,8 +219,8 @@ impl Workspace {
                 el
             })
             .when(
-                (name.ends_with(".lance/") || name.ends_with("metadata.json"))
-                    && self.selected_target().is_some(),
+                data.as_ref()
+                    .is_some_and(|(_, format)| tab.can_register(*format)),
                 |el| {
                     el.child(
                         button("plus", "Add to Catalog…")

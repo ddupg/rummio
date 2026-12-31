@@ -8,6 +8,7 @@ use std::sync::Arc;
 pub(super) struct Panel {
     id: u64,
     target: cloud::Target,
+    format: rummio_core::Format,
     result: Option<Result<Arc<Preview>, String>>,
     abort: tokio::task::AbortHandle,
     choices: Vec<usize>,
@@ -21,19 +22,20 @@ impl Drop for Panel {
 
 impl Workspace {
     pub(super) fn show_preview(&mut self, request: Request, cx: &mut Context<Self>) {
-        let Some(target) = self
+        let Some((target, format)) = self
             .preview
             .as_ref()
-            .map(|p| p.target.clone())
-            .or_else(|| self.selected_target())
+            .map(|p| (p.target.clone(), p.format))
+            .or_else(|| self.data_target())
         else {
             return;
         };
-        self.preview_at(target, request, cx);
+        self.preview_at(target, format, request, cx);
     }
     pub(super) fn preview_at(
         &mut self,
         target: cloud::Target,
+        format: rummio_core::Format,
         request: Request,
         cx: &mut Context<Self>,
     ) {
@@ -48,12 +50,13 @@ impl Workspace {
         let usage = meter.clone();
         let task = tokio::spawn(async move {
             client
-                .preview(target.source, &target.key, request, usage)
+                .preview_as(target.source, &target.key, format, request, usage)
                 .await
         });
         self.preview = Some(Panel {
             id,
             target: binding,
+            format,
             result: None,
             choices: vec![],
             abort: task.abort_handle(),
@@ -97,16 +100,7 @@ impl Workspace {
                     .gap(px(12.))
                     .border_b_1()
                     .border_color(p.edge)
-                    .child(glyph(
-                        if panel.target.key.ends_with("metadata.json") {
-                            "Iceberg"
-                        } else if panel.target.key.to_ascii_lowercase().ends_with(".parquet") {
-                            "Parquet"
-                        } else {
-                            "Lance"
-                        },
-                        false,
-                    ))
+                    .child(glyph(panel.format.label(), false))
                     .child(
                         label(panel.target.key.clone())
                             .flex_1()

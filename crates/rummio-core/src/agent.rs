@@ -312,7 +312,8 @@ impl Agent {
         if key.ends_with('/') || key.ends_with("metadata.json") {
             return Err(Error::Forbidden);
         }
-        self.read_preview(key, request, None).await
+        let format = crate::Format::hint(&key).ok_or(crate::preview::Error::Format)?;
+        self.read_preview(key, format, request, None).await
     }
     #[cfg(feature = "parquet")]
     pub async fn sample(
@@ -322,13 +323,14 @@ impl Agent {
         request: crate::preview::Request,
     ) -> Result<crate::preview::Preview, Error> {
         let table = self.table(namespace, name).await?;
-        self.read_preview(table.location, request, Some(table.source))
+        self.read_preview(table.location, table.format, request, Some(table.source))
             .await
     }
     #[cfg(feature = "parquet")]
     async fn read_preview(
         &self,
         key: String,
+        format: crate::Format,
         request: crate::preview::Request,
         source: Option<Source>,
     ) -> Result<crate::preview::Preview, Error> {
@@ -336,13 +338,18 @@ impl Agent {
         if !lease.grant.preview || source.as_ref().is_some_and(|s| s != &lease.source) {
             return Err(Error::Forbidden);
         }
-        #[cfg(feature = "iceberg")]
-        if key.ends_with("metadata.json") {
-            lease.grant.check(&crate::preview::table_root(&key)?)?;
-        }
+        lease
+            .grant
+            .check(format.root(&key).ok_or(Error::Forbidden)?)?;
         let out = self
             .client
-            .preview(lease.source.clone(), &key, request, lease.meter.clone())
+            .preview_as(
+                lease.source.clone(),
+                &key,
+                format,
+                request,
+                lease.meter.clone(),
+            )
             .await;
         self.location().await?;
         if lease.meter.usage().bytes > READ_LIMIT {

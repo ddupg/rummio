@@ -85,24 +85,7 @@ fn finish(p: Preview) -> Result<Preview, Error> {
 pub async fn physical(store: &Store, key: &str, request: Request) -> Result<Preview, Error> {
     let props = store.stat(key).await?;
     let version = crate::file_version(&props, &request)?;
-    let path = Path::parse(key).map_err(|_| Error::External)?;
-    let scheduler = ScanScheduler::new(Arc::new(bridge(store, "")?), SchedulerConfig::new(BUFFER));
-    let file = scheduler
-        .open_file(&path, &CachedFileSize::new(props.size))
-        .await
-        .map_err(|_| Error::Format)?;
-    let reader = FileReader::try_open(
-        file,
-        None,
-        Arc::new(DecoderPlugins::default()),
-        &LanceCache::no_cache(),
-        FileReaderOptions {
-            batch_size_bytes: Some(BUFFER),
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(|_| Error::Format)?;
+    let reader = open_file(store, key, props.size).await?;
     let mut p = page(
         reader.schema().as_ref().into(),
         reader.num_rows() as usize,
@@ -142,6 +125,58 @@ pub async fn physical(store: &Store, key: &str, request: Request) -> Result<Prev
     finish(p)
 }
 
+pub async fn validate_physical(
+    store: &Store,
+    key: &str,
+    props: &rummio_storage::Properties,
+) -> Result<(), Error> {
+    open_file(store, key, props.size).await?;
+    if store.stat(key).await? != *props {
+        return Err(Error::Changed);
+    }
+    Ok(())
+}
+
+async fn open_file(store: &Store, key: &str, size: u64) -> Result<FileReader, Error> {
+    let path = Path::parse(key).map_err(|_| Error::External)?;
+    let scheduler = ScanScheduler::new(Arc::new(bridge(store, "")?), SchedulerConfig::new(BUFFER));
+    let file = scheduler
+        .open_file(&path, &CachedFileSize::new(size))
+        .await
+        .map_err(|_| Error::Format)?;
+    let reader = FileReader::try_open(
+        file,
+        None,
+        Arc::new(DecoderPlugins::default()),
+        &LanceCache::no_cache(),
+        FileReaderOptions {
+            batch_size_bytes: Some(BUFFER),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(|_| Error::Format)?;
+    Ok(reader)
+}
+
+pub async fn validate_dataset(store: &Store, root: &str, manifest: &str) -> Result<(), Error> {
+    use lance_table::io::commit::ManifestNamingScheme;
+    let version = ManifestNamingScheme::detect_scheme(manifest)
+        .and_then(|scheme| scheme.parse_version(manifest))
+        .ok_or(Error::Namespace)?;
+    let request = Request {
+        version: Some(version.to_string()),
+        ..Default::default()
+    };
+    open_dataset(
+        bridge(store, root)?,
+        DatasetBuilder::from_uri(ROOT),
+        &request,
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn dataset(store: &Store, root: &str, request: Request) -> Result<Preview, Error> {
     if root.is_empty() || !root.ends_with('/') {
         return Err(Error::External);
@@ -158,23 +193,8 @@ async fn scan(
     builder: DatasetBuilder,
     request: Request,
 ) -> Result<Preview, Error> {
-    let registry = ObjectStoreRegistry::empty();
-    registry.insert("memory", Arc::new(Scoped(scoped)));
-    let session = Session::new(4 * 1024 * 1024, 8 * 1024 * 1024, Arc::new(registry));
-    let mut builder = builder.with_session(Arc::new(session));
-    if let Some(v) = &request.version {
-        builder = builder.with_version(v.parse().map_err(|_| Error::Changed)?);
-    } else if request.offset != 0 {
-        return Err(Error::Changed);
-    }
-    let ds = builder.load().await.map_err(|_| Error::Namespace)?;
-    if !ds.manifest().base_paths.is_empty() {
-        return Err(Error::External);
-    }
+    let ds = open_dataset(scoped, builder, &request).await?;
     let version = ds.version_id().to_string();
-    if request.version.as_ref().is_some_and(|v| v != &version) {
-        return Err(Error::Changed);
-    }
     let total = ds.count_rows(None).await.map_err(|_| Error::Format)?;
     let frags = &ds.manifest().fragments;
     let mut details = vec![format!(
@@ -229,6 +249,31 @@ async fn scan(
         }
     }
     finish(p)
+}
+
+async fn open_dataset(
+    scoped: ObjectStore,
+    builder: DatasetBuilder,
+    request: &Request,
+) -> Result<lance::Dataset, Error> {
+    let registry = ObjectStoreRegistry::empty();
+    registry.insert("memory", Arc::new(Scoped(scoped)));
+    let session = Session::new(4 * 1024 * 1024, 8 * 1024 * 1024, Arc::new(registry));
+    let mut builder = builder.with_session(Arc::new(session));
+    if let Some(v) = &request.version {
+        builder = builder.with_version(v.parse().map_err(|_| Error::Changed)?);
+    } else if request.offset != 0 {
+        return Err(Error::Changed);
+    }
+    let ds = builder.load().await.map_err(|_| Error::Namespace)?;
+    if !ds.manifest().base_paths.is_empty() {
+        return Err(Error::External);
+    }
+    let version = ds.version_id().to_string();
+    if request.version.as_ref().is_some_and(|v| v != &version) {
+        return Err(Error::Changed);
+    }
+    Ok(ds)
 }
 
 #[path = "managed.rs"]

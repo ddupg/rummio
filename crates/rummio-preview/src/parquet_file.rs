@@ -7,6 +7,28 @@ use futures_util::TryStreamExt;
 use parquet::arrow::{ParquetRecordBatchStreamBuilder, ProjectionMask};
 use rummio_storage::Store;
 
+pub async fn validate_parquet(
+    store: &Store,
+    key: &str,
+    props: &rummio_storage::Properties,
+    footer_size: usize,
+) -> Result<(), Error> {
+    let reader = store.reader(key, props).await?;
+    let header = reader
+        .read(0..4)
+        .await
+        .map_err(rummio_storage::Error::from)?;
+    if header.to_bytes().as_ref() != b"PAR1" {
+        return Err(Error::Format);
+    }
+    let input = parquet_opendal::AsyncReader::new(reader, props.size)
+        .with_prefetch_footer_size(footer_size);
+    ParquetRecordBatchStreamBuilder::new(input)
+        .await
+        .map_err(|_| Error::Format)?;
+    Ok(())
+}
+
 pub async fn parquet(store: &Store, key: &str, request: Request) -> Result<Preview, Error> {
     let props = store.stat(key).await?;
     let version = crate::file_version(&props, &request)?;

@@ -493,7 +493,10 @@ impl Workspace {
 
     pub(super) fn selected_target(&self) -> Option<Target> {
         let tab = self.browser.current();
-        let selected = tab.selected.as_ref()?;
+        let name = tab.selected_name();
+        if name.is_empty() && tab.loc.prefix.is_empty() {
+            return None;
+        }
         let (account, revision) = self.browser.account(tab.loc.account).binding.clone()?;
         Some(Target {
             source: Source {
@@ -501,8 +504,72 @@ impl Workspace {
                 revision,
                 bucket: tab.loc.bucket.clone(),
             },
-            key: format!("{}{}", tab.loc.prefix, selected.name),
+            key: format!("{}{}", tab.loc.prefix, name),
         })
+    }
+
+    pub(super) fn data_target(&self) -> Option<(Target, rummio_core::Format)> {
+        use rummio_core::{Detection, Format};
+        let tab = self.browser.current();
+        let mut target = self.selected_target()?;
+        #[cfg(feature = "parquet")]
+        if tab.detecting.is_some() {
+            return None;
+        }
+        let format = match tab.detections.get(tab.selected_name()) {
+            Some(Ok(Detection::Identified(format))) => *format,
+            Some(Ok(Detection::IcebergMetadata(key))) => {
+                target.key = key.clone();
+                Format::Iceberg
+            }
+            Some(_) => return None,
+            None => Format::hint(&target.key)?,
+        };
+        format.root(&target.key)?;
+        Some((target, format))
+    }
+
+    #[cfg(feature = "parquet")]
+    pub(super) fn detect(&mut self, cx: &mut Context<Self>) {
+        let (Some(client), Some(target)) = (self.cloud.clone(), self.selected_target()) else {
+            return;
+        };
+        self.next_request += 1;
+        let id = self.next_request;
+        let tab = self.browser.current_mut();
+        let name = tab.selected_name().to_owned();
+        let meter = rummio_core::Meter::default();
+        tab.io = meter.clone();
+        let task =
+            tokio::spawn(async move { client.detect(target.source, &target.key, meter).await });
+        tab.detecting = Some(crate::browser::PendingDetection {
+            id,
+            name,
+            abort: task.abort_handle(),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task
+                .await
+                .unwrap_or(Err(rummio_core::Error::Stopped))
+                .map_err(|e| e.to_string());
+            let _ = this.update(cx, |this, cx| {
+                for tab in &mut this.browser.tabs {
+                    if tab.detecting.as_ref().is_some_and(|d| d.id == id) {
+                        let pending = tab.detecting.take().unwrap();
+                        if pending.name == tab.selected_name() {
+                            tab.detections.insert(pending.name.clone(), result);
+                            if matches!(tab.sort, Some((Column::Kind, _))) {
+                                tab.filter(tab.filter.clone());
+                            }
+                        }
+                        cx.notify();
+                        break;
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     pub(super) fn inspect(&mut self, cx: &mut Context<Self>) {

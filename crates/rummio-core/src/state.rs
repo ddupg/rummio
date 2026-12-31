@@ -66,7 +66,7 @@ impl State {
              );",
         )?;
         state.db()?.execute_batch(super::agent::SCHEMA)?;
-        state.db()?.execute_batch(super::catalog::SCHEMA)?;
+        super::catalog::initialize(&mut state.db()?)?;
         Ok(state)
     }
 
@@ -449,6 +449,68 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn catalog_migrates_existing_tables_and_remembers_formats_without_suffixes() {
+        use crate::{Format, catalog::Change::Register};
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(FakeVault::default());
+        let open = || State::open(dir.path().join("db"), vault.clone()).unwrap();
+        let state = open();
+        let src = source_for(&state.save(account("test"), Some(example())).unwrap());
+        let db = state.db().unwrap();
+        db.execute_batch("DROP TABLE tables;
+            CREATE TABLE tables(id INTEGER PRIMARY KEY AUTOINCREMENT, namespace_id INTEGER, name TEXT,
+                format TEXT CHECK(format IN ('Lance','Iceberg')), connection_id TEXT,bucket TEXT,location TEXT);
+            PRAGMA user_version=0;").unwrap();
+        db.execute(
+            "INSERT INTO tables VALUES(15,NULL,'existing','Lance',?1,?2,'existing.lance/')",
+            params![src.account, src.bucket],
+        )
+        .unwrap();
+        drop(db);
+        let state = open();
+        for (name, key, format) in [
+            ("a", "data/", Format::Lance),
+            ("b", "data/chunk", Format::LanceFile),
+            ("c", "data/stats.lance", Format::Parquet),
+        ] {
+            state
+                .change(Register(vec![name.into()], src.clone(), key.into(), format))
+                .unwrap();
+        }
+        for (key, format) in [
+            ("data", Format::Lance),
+            ("data/", Format::LanceFile),
+            ("data/", Format::Parquet),
+            ("bad/../x", Format::Parquet),
+        ] {
+            assert!(
+                state
+                    .change(Register(
+                        vec!["invalid".into()],
+                        src.clone(),
+                        key.into(),
+                        format
+                    ))
+                    .is_err()
+            );
+        }
+        let entries = open().catalog().unwrap();
+        assert_eq!(entries[3].id, crate::catalog::Node::Table(15));
+        assert_eq!(
+            entries
+                .iter()
+                .map(|e| e.table.as_ref().unwrap().format)
+                .collect::<Vec<_>>(),
+            [
+                Format::Lance,
+                Format::LanceFile,
+                Format::Parquet,
+                Format::Lance
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn catalog_preserves_bindings_and_rejects_cycles_and_conflicts() {
         use crate::{
@@ -479,8 +541,14 @@ mod tests {
             state.change(Remove(group)),
             Err(Error::CatalogOccupied)
         ));
-        let add =
-            |s: &str, source: Source, k: &str| state.change(Register(path(s), source, k.into()));
+        let add = |s: &str, source: Source, k: &str| {
+            state.change(Register(
+                path(s),
+                source,
+                k.into(),
+                crate::Format::hint(k).unwrap(),
+            ))
+        };
         add("team/train/a", src.clone(), "owned/a.lance/").unwrap();
         assert!(matches!(
             state.change(Group(path("team/train/a"))),
@@ -657,6 +725,17 @@ mod tests {
         use crate::{Meter, catalog::Change, preview};
         let (_dir, client, a, key) = live_fixture();
         let source = source_for(&a);
+        let meter = Meter::default();
+        let detected = client
+            .detect(source.clone(), &key, meter.clone())
+            .await
+            .unwrap();
+        eprintln!("Detected {detected:?}, {:?}", meter.usage());
+        let (key, format) = match detected {
+            crate::Detection::Identified(format) => (key, format),
+            crate::Detection::IcebergMetadata(key) => (key, crate::Format::Iceberg),
+            _ => panic!("expected a single format"),
+        };
         let namespace = vec!["team".to_owned(), "samples".to_owned()];
         client
             .change_catalog(Change::Group(namespace[..1].to_vec()))
@@ -669,13 +748,15 @@ mod tests {
         let mut path = namespace.clone();
         path.push("demo".to_owned());
         client
-            .change_catalog(Change::Register(path, source.clone(), key.clone()))
+            .change_catalog(Change::Register(path, source.clone(), key.clone(), format))
             .await
             .unwrap();
-        let root = if key.ends_with('/') {
-            key.clone()
-        } else {
-            preview::table_root(&key).unwrap()
+        let root = match format {
+            crate::Format::LanceFile | crate::Format::Parquet => key
+                .rsplit_once('/')
+                .map(|(parent, _)| format!("{parent}/"))
+                .unwrap_or_default(),
+            _ => format.root(&key).unwrap().to_owned(),
         };
         let (grant, token) = client
             .grant_with_preview(source.clone(), root, "qa".into())
@@ -683,7 +764,13 @@ mod tests {
             .unwrap();
         let agent = client.agent(&token);
         let desktop = client
-            .preview(source, &key, preview::Request::default(), Meter::default())
+            .preview_as(
+                source,
+                &key,
+                format,
+                preview::Request::default(),
+                Meter::default(),
+            )
             .await
             .unwrap();
         let mcp = agent

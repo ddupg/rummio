@@ -144,7 +144,25 @@ pub enum Column {
 }
 
 pub const WINDOW_ROWS: usize = 8192;
+#[cfg(feature = "parquet")]
+pub struct PendingDetection {
+    pub id: u64,
+    pub name: String,
+    pub abort: tokio::task::AbortHandle,
+}
+#[cfg(feature = "parquet")]
+impl Drop for PendingDetection {
+    fn drop(&mut self) {
+        self.abort.abort();
+    }
+}
+
+type Detections = std::collections::HashMap<String, Result<rummio_core::Detection, String>>;
+
 pub struct Tab {
+    pub detections: Detections,
+    #[cfg(feature = "parquet")]
+    pub detecting: Option<PendingDetection>,
     pub loc: Location,
     pub back: Vec<Location>,
     pub forward: Vec<Location>,
@@ -165,6 +183,9 @@ pub struct Tab {
 impl Tab {
     fn new(loc: Location) -> Self {
         let mut tab = Self {
+            detections: Default::default(),
+            #[cfg(feature = "parquet")]
+            detecting: None,
             listing: sample::list(&loc),
             loc,
             back: vec![],
@@ -185,6 +206,34 @@ impl Tab {
         tab
     }
 
+    pub fn selected_name(&self) -> &str {
+        self.selected
+            .as_ref()
+            .map_or("", |entry| entry.name.as_ref())
+    }
+
+    pub fn can_register(&self, format: rummio_core::Format) -> bool {
+        use rummio_core::{Detection, Format};
+        match self.detections.get(self.selected_name()) {
+            Some(Ok(Detection::Identified(found))) => *found == format,
+            Some(Ok(Detection::IcebergMetadata(_))) => format == Format::Iceberg,
+            Some(_) => false,
+            None => matches!(format, Format::Lance | Format::Iceberg),
+        }
+    }
+
+    fn clear_detections(&mut self) {
+        self.detections.clear();
+        #[cfg(feature = "parquet")]
+        {
+            self.detecting = None;
+        }
+    }
+
+    pub fn kind(&self, entry: &Entry) -> &'static str {
+        entry_kind(entry, &self.detections)
+    }
+
     pub fn filter(&mut self, filter: String) {
         let needle = filter.to_lowercase();
         self.filter = filter;
@@ -203,7 +252,9 @@ impl Tab {
                 let order = match column {
                     Column::Name => a.name.cmp(&b.name),
                     Column::Size => a.bytes().cmp(&b.bytes()),
-                    Column::Kind => a.kind().cmp(b.kind()),
+                    Column::Kind => {
+                        entry_kind(a, &self.detections).cmp(entry_kind(b, &self.detections))
+                    }
                     Column::Storage => a.storage(account).cmp(b.storage(account)),
                     Column::Modified => a.modified.cmp(&b.modified),
                 };
@@ -259,6 +310,7 @@ impl Tab {
         let _ = signal.send(());
     }
     pub fn clear_page(&mut self) {
+        self.clear_detections();
         if let Listing::Objects(entries) = &self.listing {
             self.start += entries.len();
         }
@@ -269,6 +321,7 @@ impl Tab {
     }
 
     pub fn fail(&mut self, error: String) {
+        self.clear_detections();
         self.resume = None;
         self.selected = None;
         self.request = None;
@@ -277,6 +330,7 @@ impl Tab {
     }
 
     pub fn refresh(&mut self) {
+        self.clear_detections();
         self.loader = None;
         self.resume = None;
         self.io = Default::default();
@@ -317,6 +371,16 @@ impl Tab {
                 self.forward.push(old)
             }
         }
+    }
+}
+
+fn entry_kind(entry: &Entry, detections: &Detections) -> &'static str {
+    use rummio_core::Detection;
+    match detections.get(entry.name.as_ref()) {
+        Some(Ok(Detection::Identified(format))) => format.label(),
+        Some(Ok(Detection::IcebergMetadata(_))) => "Iceberg",
+        Some(_) => entry.basic_kind(),
+        None => entry.kind(),
     }
 }
 
@@ -660,6 +724,45 @@ mod tests {
             rx.try_recv(),
             Err(tokio::sync::oneshot::error::TryRecvError::Closed)
         );
+    }
+
+    #[test]
+    fn detection_overrides_a_misleading_name_for_the_current_listing_only() {
+        use rummio_core::{Detection, Format};
+        let mut tab = Tab::new(Location::new(AccountId(7), "example", ""));
+        tab.append(
+            ["logs.lance", "records/", "text.parquet"]
+                .into_iter()
+                .map(|name| rummio_core::Object {
+                    name: name.into(),
+                    size: (!name.ends_with('/')).then_some(100),
+                    modified: None,
+                    etag: None,
+                })
+                .collect(),
+        );
+        assert_eq!(tab.kind(&tab.rows[0]), "Lance");
+        tab.selected = Some(tab.rows[0].clone());
+        assert!(!tab.can_register(Format::LanceFile));
+        assert!(!tab.can_register(Format::Parquet));
+        tab.detections.insert(
+            "logs.lance".into(),
+            Ok(Detection::Identified(Format::Parquet)),
+        );
+        tab.detections
+            .insert("records/".into(), Ok(Detection::Identified(Format::Lance)));
+        tab.detections
+            .insert("text.parquet".into(), Ok(Detection::Unknown));
+        tab.sort_by(Column::Kind);
+        assert_eq!(tab.kind(&tab.rows[0]), "Lance");
+        assert_eq!(tab.kind(&tab.rows[1]), crate::strings::FILE);
+        assert_eq!(tab.kind(&tab.rows[2]), "Parquet");
+        assert!(tab.can_register(Format::Parquet));
+        assert!(!tab.can_register(Format::LanceFile));
+        tab.selected = Some(tab.rows[1].clone());
+        assert!(!tab.can_register(Format::Parquet));
+        tab.refresh();
+        assert!(tab.detections.is_empty());
     }
 
     #[test]

@@ -124,7 +124,7 @@ impl Workspace {
                             .map(|index| {
                                 let entry = tab.rows[index].clone();
                                 let selected = tab.selected.as_ref() == Some(&entry);
-                                this.table_row(&entry, tab.loc.account, width, selected, active)
+                                this.table_row(&entry, tab, width, selected, active)
                                     .id(("entry", index))
                                     .rounded(px(6.))
                                     .when(!selected && index % 2 == 1, |el| el.bg(p.band))
@@ -224,7 +224,7 @@ impl Workspace {
     fn table_row(
         &self,
         entry: &Entry,
-        account: AccountId,
+        tab: &crate::browser::Tab,
         width: f32,
         selected: bool,
         active: bool,
@@ -249,7 +249,7 @@ impl Workspace {
                     .min_w_0()
                     .gap(px(9.))
                     .pr(px(6.))
-                    .child(glyph(entry.kind(), false))
+                    .child(glyph(tab.kind(entry), false))
                     .child(
                         label(entry.name.to_string())
                             .text_size(px(13.))
@@ -260,8 +260,8 @@ impl Workspace {
                 Self::cell(col, w).child(label(match col {
                     Column::Name => entry.name.to_string(),
                     Column::Size => entry.size.to_string(),
-                    Column::Kind => entry.kind().into(),
-                    Column::Storage => entry.storage(account).into(),
+                    Column::Kind => tab.kind(entry).into(),
+                    Column::Storage => entry.storage(tab.loc.account).into(),
                     Column::Modified => entry.modified.to_string(),
                 }))
             }))

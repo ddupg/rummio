@@ -1,7 +1,12 @@
 //! Shared account state, credential references and read-only browsing.
 pub mod agent;
 pub mod catalog;
+mod format;
 mod state;
+pub use format::{Detection, Format};
+#[cfg(feature = "parquet")]
+mod probe;
+
 pub use rummio_storage::{
     Credentials, Meter, Object, Properties, Provider, Usage, check_key, https_endpoint,
 };
@@ -397,6 +402,19 @@ impl Client {
         request: preview::Request,
         meter: Meter,
     ) -> Result<preview::Preview, Error> {
+        let format = Format::hint(key).ok_or(preview::Error::Format)?;
+        self.preview_as(source, key, format, request, meter).await
+    }
+
+    pub async fn preview_as(
+        &self,
+        source: Source,
+        key: &str,
+        format: Format,
+        request: preview::Request,
+        meter: Meter,
+    ) -> Result<preview::Preview, Error> {
+        format.root(key).ok_or(preview::Error::Format)?;
         let _permit = self.permits.acquire().await.map_err(|_| Error::Stopped)?;
         #[cfg(feature = "iceberg")]
         let bucket = source.bucket.clone();
@@ -404,22 +422,17 @@ impl Client {
             .store(source, meter.clone().capped(preview::MAX_BYTES))
             .await?;
         let result = timeout(Duration::from_secs(45), async {
-            #[cfg(feature = "lance")]
-            if key.ends_with(".lance/") {
-                return preview::dataset(&store, key, request).await;
+            match format {
+                #[cfg(feature = "lance")]
+                Format::Lance => preview::dataset(&store, key, request).await,
+                #[cfg(feature = "lance")]
+                Format::LanceFile => preview::physical(&store, key, request).await,
+                #[cfg(feature = "iceberg")]
+                Format::Iceberg => preview::iceberg_file(&store, &bucket, key, request).await,
+                Format::Parquet => preview::parquet(&store, key, request).await,
+                #[cfg(not(all(feature = "iceberg", feature = "lance")))]
+                _ => Err(preview::Error::Format),
             }
-            #[cfg(feature = "lance")]
-            if key.to_ascii_lowercase().ends_with(".lance") {
-                return preview::physical(&store, key, request).await;
-            }
-            #[cfg(feature = "iceberg")]
-            if key.ends_with("metadata.json") {
-                return preview::iceberg_file(&store, &bucket, key, request).await;
-            }
-            if key.to_ascii_lowercase().ends_with(".parquet") {
-                return preview::parquet(&store, key, request).await;
-            }
-            Err(preview::Error::Format)
         })
         .await
         .map_err(|_| rummio_storage::Error::Timeout)?;

@@ -97,6 +97,8 @@ enum Command {
     Properties,
     #[cfg(feature = "parquet")]
     Preview,
+    #[cfg(feature = "parquet")]
+    Detect,
     More,
     Dismiss,
     AddBucket(AccountId, Region),
@@ -340,6 +342,8 @@ impl Workspace {
             Discover(id) => self.discover(id, cx),
             Properties => self.inspect(cx),
             #[cfg(feature = "parquet")]
+            Detect => self.detect(cx),
+            #[cfg(feature = "parquet")]
             Preview => self.show_preview(Default::default(), cx),
             More => browser.current_mut().advance(),
             Dismiss => self.notice = None,
@@ -520,6 +524,16 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.load_visible(cx);
+        #[cfg(feature = "parquet")]
+        for tab in &mut self.browser.tabs {
+            if tab
+                .detecting
+                .as_ref()
+                .is_some_and(|d| d.name != tab.selected_name())
+            {
+                tab.detecting = None;
+            }
+        }
         if self
             .properties
             .as_ref()

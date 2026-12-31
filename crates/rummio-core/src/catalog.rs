@@ -1,9 +1,9 @@
 //! Local names never grant access to their underlying objects.
-use super::{Client, Error, Source, State, check_key};
+use super::{Client, Error, Format, Source, State};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 
-pub(super) const SCHEMA: &str = "
+const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS namespaces(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  parent_id INTEGER REFERENCES namespaces(id), name TEXT NOT NULL
@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS namespaces(
 CREATE UNIQUE INDEX IF NOT EXISTS group_names ON namespaces(ifnull(parent_id,0),name);
 CREATE TABLE IF NOT EXISTS tables(
  id INTEGER PRIMARY KEY AUTOINCREMENT, namespace_id INTEGER REFERENCES namespaces(id),
- name TEXT NOT NULL, format TEXT NOT NULL CHECK(format IN ('Lance','Iceberg')),
+ name TEXT NOT NULL, format TEXT NOT NULL CHECK(format IN ('Lance','Iceberg','Parquet','LanceFile')),
  connection_id TEXT NOT NULL REFERENCES accounts(id), bucket TEXT NOT NULL, location TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS table_names ON tables(ifnull(namespace_id,0),name);
@@ -22,6 +22,50 @@ WHEN NEW.parent_id IS NOT NULL BEGIN
  ) SELECT RAISE(ABORT,'cycle') WHERE EXISTS (SELECT 1 FROM ancestors WHERE id=NEW.id);
 END;";
 
+pub(super) fn initialize(db: &mut Connection) -> Result<(), Error> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let migrate = version == 0 && tx.table_exists(None, "tables")?;
+    if migrate {
+        tx.execute_batch(
+            "ALTER TABLE tables RENAME TO old_tables; DROP INDEX IF EXISTS table_names;",
+        )?;
+    }
+    tx.execute_batch(SCHEMA)?;
+    if migrate {
+        tx.execute_batch("INSERT INTO tables SELECT * FROM old_tables; DROP TABLE old_tables;")?;
+    }
+    if version == 0 {
+        tx.pragma_update(None, "user_version", 1)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+impl rusqlite::types::FromSql for Format {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        match value.as_str()? {
+            "Lance" => Ok(Self::Lance),
+            "Iceberg" => Ok(Self::Iceberg),
+            "Parquet" => Ok(Self::Parquet),
+            "LanceFile" => Ok(Self::LanceFile),
+            _ => Err(rusqlite::types::FromSqlError::InvalidType),
+        }
+    }
+}
+
+impl rusqlite::ToSql for Format {
+    fn to_sql(&self, value: rusqlite::types::Assign<'_>) -> rusqlite::Result<()> {
+        match self {
+            Self::Lance => "Lance",
+            Self::LanceFile => "LanceFile",
+            Self::Parquet => "Parquet",
+            Self::Iceberg => "Iceberg",
+        }
+        .to_sql(value)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Node {
     Group(i64),
@@ -31,7 +75,7 @@ pub enum Node {
 pub struct Table {
     pub namespace: Vec<String>,
     pub name: String,
-    pub format: String,
+    pub format: Format,
     pub location: String,
     #[serde(skip)]
     pub source: Source,
@@ -41,13 +85,7 @@ pub struct Table {
 }
 impl Table {
     pub fn root(&self) -> Result<&str, Error> {
-        if self.format == "Lance" && self.location.ends_with('/') {
-            return Ok(&self.location);
-        }
-        if self.format == "Iceberg" {
-            return rummio_storage::iceberg_root(&self.location).ok_or(Error::Missing);
-        }
-        Err(Error::Missing)
+        self.format.root(&self.location).ok_or(Error::Missing)
     }
 }
 #[derive(Debug, Clone)]
@@ -58,7 +96,7 @@ pub struct Entry {
 }
 pub enum Change {
     Group(Vec<String>),
-    Register(Vec<String>, Source, String),
+    Register(Vec<String>, Source, String, Format),
     Move(Node, Vec<String>),
     Remove(Node),
 }
@@ -135,11 +173,11 @@ impl State {
                     revision: r.get(6)?,
                     bucket: r.get(7)?,
                 };
-                let format: String = r.get(3)?;
+                let format: Format = r.get(3)?;
                 let table = Table {
                     namespace: path.clone(),
                     name: name.clone(),
-                    tracking: format == "Lance",
+                    tracking: format == Format::Lance,
                     format,
                     location: r.get(4)?,
                     account: r.get(8)?,
@@ -183,17 +221,10 @@ impl State {
                     params![parent, name],
                 )?
             }
-            Change::Register(path, source, key) => {
+            Change::Register(path, source, key, format) => {
                 let (parent, name) = destination(&tx, &path, None)?;
                 self.resolve(&source)?.0.target(&source.bucket)?;
-                check_key(&key)?;
-                let format = if key.ends_with(".lance/") {
-                    "Lance"
-                } else if rummio_storage::iceberg_root(&key).is_some() {
-                    "Iceberg"
-                } else {
-                    return Err(Error::CatalogName);
-                };
+                format.root(&key).ok_or(Error::CatalogName)?;
                 tx.execute(
                     "INSERT INTO tables(namespace_id,name,format,connection_id,bucket,location)
                      VALUES (?1,?2,?3,?4,?5,?6)",

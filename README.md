@@ -23,9 +23,11 @@ Install `protoc` and use `--features lance` to also preview Lance. Select a `.la
 
 Use `--features iceberg` for an explicit `metadata.json` in a table root or its `metadata/` directory. The preview uses that file's snapshot and reads only files under the table root. Pages scan forward from the start, up to offset 10,000. Select both lake formats with `--features lance,iceberg`.
 
+Select a cloud file or folder and choose **Detect format** in the inspector to check its contents, even without a matching extension. With nothing selected, this checks the current folder. Detection uses a 4 MiB read budget and never runs during listing. If Iceberg metadata is ambiguous, choose **Open metadata** and select a specific file.
+
 ## Tables
 
-Choose **Add to Catalog…** on a Lance folder or Iceberg metadata file. Use **+** beside **Tables** to create groups. Enter `team/training` to put a group or table named `training` under `team`. Edit an entry's path to rename or move it. Removing an entry only changes the local catalog. Lance follows the latest version on reopen. Iceberg keeps the selected metadata path.
+Choose **Add to Catalog…** on a Lance dataset or Iceberg metadata file. For standalone Parquet or Lance files, choose **Detect format** first. Use **+** beside **Tables** to create groups. Enter `team/training` to put a group or table named `training` under `team`. Edit an entry's path to rename or move it. Removing an entry only changes the local catalog. Lance datasets follow the latest version on reopen. Files keep their detected format and object key. Iceberg keeps the selected metadata path.
 
 ## Offline measurements
 

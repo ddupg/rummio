@@ -51,18 +51,17 @@ impl Entry {
     }
 
     pub fn kind(&self) -> &'static str {
-        if self.name.ends_with("metadata.json") {
-            return "Iceberg";
+        if let Some(format) = rummio_core::Format::hint(&self.name) {
+            return format.label();
         }
-        if self.name.ends_with(".lance/") {
-            return "Lance";
-        }
+        self.basic_kind()
+    }
+
+    pub fn basic_kind(&self) -> &'static str {
         if self.folder() {
             return crate::strings::FOLDER;
         }
         match self.name.rsplit('.').next() {
-            Some("parquet") => "Parquet",
-            Some("lance") => "Lance",
             Some("json") => "JSON",
             Some("csv") => "CSV",
             Some("md") => "Markdown",
