@@ -1,5 +1,5 @@
 use super::*;
-use crate::sample::Entry;
+use crate::listing::Entry;
 
 impl Workspace {
     pub(super) fn pane(
@@ -47,7 +47,6 @@ impl Workspace {
             .child(self.toolbar(i, width, last, cx))
             .child(self.header(i, width, cx).border_b_1().border_color(p.edge));
         if tab.rows.is_empty() {
-            let denied = tab.listing == Listing::Denied;
             let failure = if let Listing::Failed(message) = &tab.listing {
                 Some(message.as_str())
             } else {
@@ -57,8 +56,6 @@ impl Workspace {
                 ("circle-alert", error)
             } else if tab.listing == Listing::Pending {
                 ("loader", crate::strings::LOADING)
-            } else if denied {
-                ("lock-keyhole", crate::strings::DENIED_TITLE)
             } else if tab.filter.is_empty() {
                 ("folder-open", crate::strings::EMPTY_FOLDER)
             } else {
@@ -85,31 +82,13 @@ impl Workspace {
                     .text_color(p.text)
                     .max_w_full(),
                 );
-            if denied || failure.is_some() {
-                let mut loc = tab.loc.clone();
-                loc.account = AccountId::DEV;
+            if failure.is_some() {
                 empty = empty.child(
-                    row()
-                        .gap(px(14.))
-                        .child(
-                            label(crate::strings::RETRY)
-                                .id("retry")
-                                .cursor_pointer()
-                                .text_color(p.blue)
-                                .on_click(Self::click(Command::Refresh(i), cx)),
-                        )
-                        .when(
-                            account == AccountId::PRODUCTION && self.browser.region(&loc).is_some(),
-                            |el| {
-                                el.child(
-                                    label(crate::strings::OPEN_WITH_TOS_DEV)
-                                        .id("switch")
-                                        .cursor_pointer()
-                                        .text_color(p.blue)
-                                        .on_click(Self::click(Command::Open(loc), cx)),
-                                )
-                            },
-                        ),
+                    label(crate::strings::RETRY)
+                        .id("retry")
+                        .cursor_pointer()
+                        .text_color(p.blue)
+                        .on_click(Self::click(Command::Refresh(i), cx)),
                 );
             }
             pane = pane.child(empty);
@@ -132,8 +111,7 @@ impl Workspace {
                                     .on_click(cx.listener(
                                         move |this, event: &ClickEvent, window, cx| {
                                             this.dispatch(Command::Focus(i), window, cx);
-                                            this.browser.current_mut().selected =
-                                                Some(entry.clone());
+                                            this.browser.tabs[i].selected = Some(entry.clone());
                                             if event.click_count() == 2 {
                                                 this.enter();
                                             }
@@ -166,7 +144,6 @@ impl Workspace {
         [
             (Column::Size, size),
             (Column::Kind, kind),
-            (Column::Storage, if width > 760. { 100. } else { 0. }),
             (Column::Modified, modified),
         ]
         .into_iter()
@@ -190,7 +167,6 @@ impl Workspace {
                 Column::Name => crate::strings::NAME,
                 Column::Size => crate::strings::SIZE,
                 Column::Kind => crate::strings::TYPE,
-                Column::Storage => crate::strings::STORAGE_CLASS,
                 Column::Modified => crate::strings::MODIFIED,
             };
             cell.id(title)
@@ -251,17 +227,16 @@ impl Workspace {
                     .pr(px(6.))
                     .child(glyph(tab.kind(entry), false))
                     .child(
-                        label(entry.name.to_string())
+                        label(entry.name.clone())
                             .text_size(px(13.))
                             .when(!(selected && active), |el| el.text_color(p.ink)),
                     ),
             )
             .children(Self::columns(width).map(|(col, w)| {
                 Self::cell(col, w).child(label(match col {
-                    Column::Name => entry.name.to_string(),
+                    Column::Name => entry.name.clone(),
                     Column::Size => entry.size.to_string(),
                     Column::Kind => tab.kind(entry).into(),
-                    Column::Storage => entry.storage(tab.loc.account).into(),
                     Column::Modified => entry.modified.to_string(),
                 }))
             }))

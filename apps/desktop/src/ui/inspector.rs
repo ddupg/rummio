@@ -1,9 +1,13 @@
 use super::*;
 
 impl Workspace {
-    pub(super) fn inspector(&self, width: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn inspector(
+        &self,
+        tab: &crate::browser::Tab,
+        width: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let p = self.colors;
-        let tab = self.browser.current();
         let loc = &tab.loc;
         let panel = col()
             .h_full()
@@ -229,10 +233,6 @@ impl Workspace {
                 |el, entry| {
                     el.child(section(crate::strings::OBJECT_DETAILS))
                         .child(field(crate::strings::SIZE, entry.size.to_string()))
-                        .child(field(
-                            crate::strings::STORAGE_CLASS,
-                            entry.storage(loc.account).into(),
-                        ))
                         .child(field(crate::strings::MODIFIED, entry.modified.to_string()))
                 },
             )
@@ -331,146 +331,78 @@ impl Workspace {
         )
     }
 
-    pub(super) fn footer(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn footer(&self, tab: &crate::browser::Tab, cx: &Context<Self>) -> Div {
         let p = self.colors;
-        let tab = self.browser.current();
-        let denied = tab.listing == Listing::Denied;
-        let count = if denied {
-            crate::strings::ACCESS_DENIED.into()
+        let count = crate::strings::selection(tab.rows.len(), tab.selected.is_some());
+        let u = tab.io.usage();
+        let count = if tab.start == 0 {
+            count
         } else {
-            crate::strings::selection(tab.rows.len(), tab.selected.is_some())
+            format!("{}+ · {count}", tab.start)
         };
-        if self.browser.account(tab.loc.account).binding.is_some() {
-            let u = tab.io.usage();
-            let count = if tab.start == 0 {
-                count
-            } else {
-                format!("{}+ · {count}", tab.start)
-            };
-            let first = u
-                .first_batch
-                .map(|t| format!("{} ms", t.as_millis()))
-                .unwrap_or_else(|| "—".into());
-            let status = u
-                .last_status
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| "—".into());
-            let details = format!(
-                "Logical LIST {}   HEAD {}   GET {}     HTTP {}     Retries {}     Operator hits {}     First batch {}",
-                u.logical_lists,
-                u.logical_stats,
-                u.logical_reads,
-                status,
-                u.retries,
-                u.operator_hits,
-                first
-            );
-            return col()
-                .flex_none()
-                .bg(p.wash)
-                .border_t_1()
-                .border_color(p.edge)
-                .text_color(p.text)
-                .text_size(px(11.5))
-                .when(self.details, |el| {
-                    el.child(row().justify_end().h(px(32.)).px(px(16.)).child(details))
-                })
-                .child(
-                    row()
-                        .px(px(16.))
-                        .h(px(34.))
-                        .gap(px(12.))
-                        .child(label(count))
-                        .when(tab.resume.is_some(), |el| {
-                            el.child(
-                                label(crate::strings::NEXT_PAGE)
-                                    .id("more")
-                                    .cursor_pointer()
-                                    .text_color(p.blue)
-                                    .on_click(Self::click(Command::More, cx)),
-                            )
-                        })
-                        .when(tab.request.is_some() && tab.resume.is_none(), |el| {
-                            el.child(
-                                label(crate::strings::CANCEL)
-                                    .id("stop-load")
-                                    .cursor_pointer()
-                                    .on_click(Self::click(Command::Cancel, cx)),
-                            )
-                        })
-                        .child(div().flex_1())
-                        .child(
-                            row()
-                                .id("io")
-                                .cursor_pointer()
-                                .gap(px(10.))
-                                .hover(move |s| s.text_color(p.blue))
-                                .child(icon("activity", 15., p.blue))
-                                .child(format!(
-                                    "HTTP   LIST {}   HEAD {}   GET {}    {} B    {}",
-                                    u.lists, u.heads, u.gets, u.bytes, first
-                                ))
-                                .child(icon(
-                                    if self.details {
-                                        "chevron-up"
-                                    } else {
-                                        "chevron-down"
-                                    },
-                                    13.,
-                                    p.text,
-                                ))
-                                .on_click(Self::click(Command::Details, cx)),
-                        ),
-                );
-        }
-        let (bytes, latency, status) = if denied {
-            ("320 B", "41 ms", "403")
-        } else if tab.loc.account == AccountId::ARCHIVE {
-            ("4.6 KB", "126 ms", "200")
-        } else if tab.rows.is_empty() && tab.filter.is_empty() {
-            ("420 B", "34 ms", "200")
-        } else {
-            ("7.8 KB", "84 ms", "200")
-        };
+        let first = u
+            .first_batch
+            .map(|t| format!("{} ms", t.as_millis()))
+            .unwrap_or_else(|| "—".into());
+        let status = u
+            .last_status
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "—".into());
+        let details = format!(
+            "Logical LIST {}   HEAD {}   GET {}     HTTP {}     Retries {}     Operator hits {}     First batch {}",
+            u.logical_lists,
+            u.logical_stats,
+            u.logical_reads,
+            status,
+            u.retries,
+            u.operator_hits,
+            first
+        );
         col()
             .flex_none()
             .bg(p.wash)
             .border_t_1()
             .border_color(p.edge)
-            .text_size(px(11.5))
             .text_color(p.text)
+            .text_size(px(11.5))
             .when(self.details, |el| {
-                el.child(
-                    row()
-                        .justify_end()
-                        .h(px(32.))
-                        .px(px(18.))
-                        .gap(px(16.))
-                        .child(crate::strings::DEMO_DATA)
-                        .child(crate::strings::RETRIES_0)
-                        .child(crate::strings::CACHE_HITS_0)
-                        .child(format!("HTTP {status}")),
-                )
+                el.child(row().justify_end().h(px(32.)).px(px(16.)).child(details))
             })
             .child(
                 row()
-                    .h(px(33.))
-                    .px(px(18.))
-                    .justify_between()
+                    .px(px(16.))
+                    .h(px(34.))
+                    .gap(px(12.))
                     .child(label(count))
+                    .when(tab.resume.is_some(), |el| {
+                        el.child(
+                            label(crate::strings::NEXT_PAGE)
+                                .id("more")
+                                .cursor_pointer()
+                                .text_color(p.blue)
+                                .on_click(Self::click(Command::More, cx)),
+                        )
+                    })
+                    .when(tab.request.is_some() && tab.resume.is_none(), |el| {
+                        el.child(
+                            label(crate::strings::CANCEL)
+                                .id("stop-load")
+                                .cursor_pointer()
+                                .on_click(Self::click(Command::Cancel, cx)),
+                        )
+                    })
+                    .child(div().flex_1())
                     .child(
                         row()
                             .id("io")
                             .cursor_pointer()
-                            .gap(px(12.))
+                            .gap(px(10.))
                             .hover(move |s| s.text_color(p.blue))
                             .child(icon("activity", 15., p.blue))
-                            .child(crate::strings::I_O)
-                            .child(crate::strings::LIST_1)
-                            .child(crate::strings::HEAD_0)
-                            .child(crate::strings::GET_0)
-                            .child(bytes)
-                            .child(latency)
+                            .child(format!(
+                                "HTTP   LIST {}   HEAD {}   GET {}    {} B    {}",
+                                u.lists, u.heads, u.gets, u.bytes, first
+                            ))
                             .child(icon(
                                 if self.details {
                                     "chevron-up"

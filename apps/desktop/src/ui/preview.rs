@@ -45,7 +45,9 @@ impl Workspace {
         self.next_request += 1;
         let id = self.next_request;
         let meter = Meter::limited(MAX_BYTES);
-        self.browser.current_mut().io = meter.clone();
+        if let Some(tab) = self.browser.current_mut() {
+            tab.io = meter.clone();
+        }
         let binding = target.clone();
         let usage = meter.clone();
         let task = tokio::spawn(async move {

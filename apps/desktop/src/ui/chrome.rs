@@ -3,7 +3,7 @@ use super::*;
 impl Workspace {
     pub(super) fn sidebar(&self, width: f32, cx: &Context<Self>) -> Div {
         let p = self.colors;
-        let loc = &self.browser.current().loc;
+        let loc = self.browser.current().map(|tab| &tab.loc);
         let heading = |text| {
             label(text)
                 .mt(px(14.))
@@ -25,7 +25,9 @@ impl Workspace {
         let mut tree = col()
             .px(px(10.))
             .pt(px(4.))
-            .child(heading(crate::strings::FAVORITES).mt(px(5.)));
+            .when(!self.browser.favorites.is_empty(), |el| {
+                el.child(heading(crate::strings::FAVORITES).mt(px(5.)))
+            });
         for (i, fav) in self.browser.favorites.iter().enumerate() {
             let path = format!(
                 "{} · {}",
@@ -43,22 +45,8 @@ impl Workspace {
             );
         }
         tree = tree.child(self.tables_tree(cx));
-        let accounts = self.browser.accounts.iter().enumerate();
-        let mut previous = None;
-        for (index, account) in accounts
-            .clone()
-            .filter(|(_, a)| a.binding.is_some())
-            .chain(accounts.filter(|(_, a)| a.binding.is_none()))
-        {
-            let live = account.binding.is_some();
-            if previous != Some(live) {
-                tree = tree.child(heading(if live {
-                    crate::strings::CLOUD_ACCOUNTS
-                } else {
-                    crate::strings::SAMPLE_ACCOUNTS
-                }));
-                previous = Some(live);
-            }
+        tree = tree.child(heading(crate::strings::CLOUD_ACCOUNTS));
+        for (index, account) in self.browser.accounts.iter().enumerate() {
             let id = AccountId(index);
             let collapsed = self.collapsed.contains(&id);
             let shape = match account.provider {
@@ -90,8 +78,7 @@ impl Workspace {
                             .font_weight(FontWeight::SEMIBOLD),
                     )
                     .when(
-                        account.binding.is_some()
-                            && account.regions.iter().any(|r| r.enabled && r.discover),
+                        account.regions.iter().any(|r| r.enabled && r.discover),
                         |el| {
                             let shape = match self.discovery.get(&id) {
                                 Some(cloud::Discovery::Loading) => "loader",
@@ -186,7 +173,8 @@ impl Workspace {
                         let mut buckets = account.visible_buckets(config).peekable();
                         let empty = buckets.peek().is_none();
                         for (i, bucket) in buckets.enumerate() {
-                            let active = loc.account == id && loc.bucket == bucket.name;
+                            let active = loc
+                                .is_some_and(|loc| loc.account == id && loc.bucket == bucket.name);
                             let title = format!("{} · {}", bucket.name, region.code);
                             branch = branch.child(
                                 item()
@@ -212,10 +200,8 @@ impl Workspace {
                                     )),
                             );
                         }
-                        if account.list_denied || empty || !config.discover {
-                            let hint = if account.list_denied {
-                                crate::strings::LIST_DENIED
-                            } else if !config.discover {
+                        if empty || !config.discover {
+                            let hint = if !config.discover {
                                 crate::strings::DISCOVERY_DISABLED
                             } else {
                                 crate::strings::NO_BUCKETS_FOUND
@@ -260,19 +246,7 @@ impl Workspace {
                     .flex_none()
                     .justify_end()
                     .pr(px(12.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .window_control_area(WindowControlArea::Drag)
-                            .on_mouse_down(MouseButton::Left, |e, w, _| {
-                                if e.click_count == 2 {
-                                    w.zoom_window()
-                                } else {
-                                    w.start_window_move()
-                                }
-                            }),
-                    )
+                    .child(title_drag_area())
                     .child(self.tool(
                         "panel-left",
                         crate::strings::HIDE_SIDEBAR,

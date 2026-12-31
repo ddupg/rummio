@@ -19,10 +19,10 @@ impl Workspace {
                                 .browser
                                 .save_account(None, Provider::Tos, "Offline benchmark", &[BEIJING])
                                 .unwrap();
-                            this.browser.accounts[id.0].binding = Some(("offline".into(), 1));
-                            this.browser.add_bucket(id, BEIJING, "generated").unwrap();
+                            let loc = this.browser.add_bucket(id, BEIJING, "generated").unwrap();
+                            this.browser.open(loc);
                         }
-                        let tab = this.browser.current_mut();
+                        let tab = this.browser.current_mut().unwrap();
                         let available = loaded - tab.start;
                         if frame <= 1 || frame.is_multiple_of(16) {
                             if available >= WINDOW_ROWS {
@@ -85,6 +85,7 @@ impl Workspace {
                     let probes = this
                         .browser
                         .current()
+                        .unwrap()
                         .rows
                         .iter()
                         .map(std::sync::Arc::downgrade)

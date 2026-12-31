@@ -1,5 +1,5 @@
-use crate::regions::{BEIJING, Bucket, Network, OREGON, Region, RegionConfig, SHANGHAI};
-use crate::sample::{self, Entry, Listing};
+use crate::listing::{Entry, Listing};
+use crate::regions::{Bucket, Network, Region, RegionConfig};
 use gpui_kit::{ScrollStrategy, UniformListScrollHandle};
 
 use crate::regions::ProviderRegions;
@@ -9,40 +9,26 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AccountId(pub usize);
 
-impl AccountId {
-    pub const DEV: Self = Self(0);
-    pub const PRODUCTION: Self = Self(1);
-    pub const ARCHIVE: Self = Self(2);
-}
-
 #[derive(Debug, Clone)]
 pub struct CloudAccount {
-    pub binding: Option<(String, i64)>,
+    pub id: String,
+    pub revision: i64,
     pub name: String,
     pub provider: Provider,
     pub regions: Vec<RegionConfig>,
     pub buckets: Vec<Bucket>,
-    pub list_denied: bool,
 }
 
 impl CloudAccount {
-    fn new(id: AccountId, name: &str, provider: Provider, regions: &[Region]) -> Self {
-        let listed = sample::list_buckets(id, provider);
+    fn new(name: &str, provider: Provider, regions: &[Region]) -> Self {
+        let account = rummio_core::Account::new(name.into(), provider);
         Self {
-            binding: None,
-            name: name.into(),
+            id: account.id,
+            revision: account.revision,
+            name: account.name,
             provider,
-            regions: regions.iter().cloned().map(RegionConfig::new).collect(),
-            list_denied: listed.is_err(),
-            buckets: listed
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(name, region)| Bucket {
-                    name: name.into(),
-                    region,
-                    manual: false,
-                })
-                .collect(),
+            regions: regions.iter().copied().map(RegionConfig::new).collect(),
+            buckets: vec![],
         }
     }
 
@@ -139,7 +125,6 @@ pub enum Column {
     Name,
     Size,
     Kind,
-    Storage,
     Modified,
 }
 
@@ -182,11 +167,11 @@ pub struct Tab {
 
 impl Tab {
     fn new(loc: Location) -> Self {
-        let mut tab = Self {
+        Self {
             detections: Default::default(),
             #[cfg(feature = "parquet")]
             detecting: None,
-            listing: sample::list(&loc),
+            listing: Listing::Pending,
             loc,
             back: vec![],
             forward: vec![],
@@ -201,15 +186,13 @@ impl Tab {
             selected: None,
             filter: String::new(),
             scroll: UniformListScrollHandle::new(),
-        };
-        tab.filter(String::new());
-        tab
+        }
     }
 
     pub fn selected_name(&self) -> &str {
         self.selected
             .as_ref()
-            .map_or("", |entry| entry.name.as_ref())
+            .map_or("", |entry| entry.name.as_str())
     }
 
     pub fn detected(&self) -> Option<&rummio_core::Detection> {
@@ -245,15 +228,13 @@ impl Tab {
             self.rows.clear();
         }
         if let Some((column, descending)) = self.sort {
-            let account = self.loc.account;
             self.rows.sort_by(|a, b| {
                 let order = match column {
                     Column::Name => a.name.cmp(&b.name),
-                    Column::Size => a.bytes().cmp(&b.bytes()),
+                    Column::Size => a.length.cmp(&b.length),
                     Column::Kind => {
                         entry_kind(a, &self.detections).cmp(entry_kind(b, &self.detections))
                     }
-                    Column::Storage => a.storage(account).cmp(b.storage(account)),
                     Column::Modified => a.modified.cmp(&b.modified),
                 };
                 b.folder()
@@ -334,7 +315,7 @@ impl Tab {
         self.io = Default::default();
         self.start = 0;
         self.request = None;
-        self.listing = sample::list(&self.loc);
+        self.listing = Listing::Pending;
         self.filter(self.filter.clone());
     }
 
@@ -374,12 +355,13 @@ impl Tab {
 
 fn entry_kind(entry: &Entry, detections: &Detections) -> &'static str {
     detections
-        .get(entry.name.as_ref())
+        .get(entry.name.as_str())
         .and_then(|r| r.as_ref().ok())
         .and_then(rummio_core::Detection::format)
         .map_or(entry.kind, rummio_core::Format::label)
 }
 
+#[derive(Default)]
 pub struct Browser {
     pub accounts: Vec<CloudAccount>,
     pub tabs: Vec<Tab>,
@@ -389,56 +371,20 @@ pub struct Browser {
 }
 
 impl Browser {
-    pub fn new() -> Self {
-        let mut dev_account = CloudAccount::new(
-            AccountId::DEV,
-            "TOS Dev",
-            Provider::Tos,
-            &[BEIJING, SHANGHAI],
-        );
-        dev_account.regions[1].network = Network::Private;
-        let mut prod_account = CloudAccount::new(
-            AccountId::PRODUCTION,
-            "TOS Production",
-            Provider::Tos,
-            &[BEIJING],
-        );
-        prod_account
-            .remember_bucket("robotics-lab", BEIJING)
-            .unwrap();
-        prod_account
-            .remember_bucket("production-data", BEIJING)
-            .unwrap();
-        let accounts = vec![
-            dev_account,
-            prod_account,
-            CloudAccount::new(AccountId::ARCHIVE, "S3 Archive", Provider::S3, &[OREGON]),
-        ];
-        let dev = Location::new(AccountId::DEV, "robotics-lab", sample::TRAINING);
-        let prod = Location::new(AccountId::PRODUCTION, "robotics-lab", sample::TRAINING);
-        let archive = Location::new(AccountId::ARCHIVE, "research-archive", sample::SNAPSHOTS);
-        let mut tabs = vec![
-            Tab::new(dev.clone()),
-            Tab::new(prod),
-            Tab::new(archive.clone()),
-        ];
-        for tab in &mut tabs {
-            tab.selected = tab
-                .rows
-                .iter()
-                .find(|e| e.name == "episodes.parquet")
-                .cloned();
+    pub fn open_first_bucket(&mut self) {
+        if !self.tabs.is_empty() {
+            return;
         }
-        Self {
-            accounts,
-            tabs,
-            active: 0,
-            pair: None,
-            favorites: vec![
-                dev,
-                Location::new(AccountId::PRODUCTION, "production-data", "releases/"),
-                archive,
-            ],
+        let location = self.accounts.iter().enumerate().find_map(|(i, account)| {
+            account.regions.iter().find_map(|config| {
+                account
+                    .visible_buckets(config)
+                    .next()
+                    .map(|bucket| Location::new(AccountId(i), &bucket.name, ""))
+            })
+        });
+        if let Some(location) = location {
+            self.add(location);
         }
     }
 
@@ -453,10 +399,7 @@ impl Browser {
     pub fn draft(&self) -> Self {
         Self {
             accounts: self.accounts.clone(),
-            tabs: vec![],
-            active: 0,
-            pair: None,
-            favorites: vec![],
+            ..Self::default()
         }
     }
 
@@ -500,7 +443,7 @@ impl Browser {
         }
         let id = AccountId(self.accounts.len());
         self.accounts
-            .push(CloudAccount::new(id, name, provider, regions));
+            .push(CloudAccount::new(name, provider, regions));
         Ok(id)
     }
 
@@ -539,18 +482,21 @@ impl Browser {
         id: AccountId,
         region: Region,
         name: &str,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Location, &'static str> {
         let name = name.trim();
         if !Location::valid_bucket(name) {
             return Err(crate::strings::INVALID_BUCKET);
         }
         self.accounts[id.0].remember_bucket(name, region)?;
-        self.open(Location::new(id, name, ""));
-        Ok(())
+        Ok(Location::new(id, name, ""))
     }
 
     pub fn go(&mut self, uri: &str) -> Result<(), &'static str> {
-        let id = self.current().loc.account;
+        let id = self
+            .current()
+            .ok_or(crate::strings::BUCKET_NOT_ADDED)?
+            .loc
+            .account;
         let account = self.account(id);
         let mut loc =
             Location::parse(id, account.provider, uri).ok_or(crate::strings::INVALID_URI)?;
@@ -561,7 +507,7 @@ impl Browser {
             loc.prefix.push('/');
         }
         rummio_core::check_key(&loc.prefix).map_err(|_| crate::strings::AMBIGUOUS_PATH)?;
-        self.current_mut().navigate(loc);
+        self.tabs[self.active].navigate(loc);
         Ok(())
     }
 
@@ -569,11 +515,11 @@ impl Browser {
         self.account(loc.account).bucket_region(&loc.bucket)
     }
 
-    pub fn current(&self) -> &Tab {
-        &self.tabs[self.active]
+    pub fn current(&self) -> Option<&Tab> {
+        self.tabs.get(self.active)
     }
-    pub fn current_mut(&mut self) -> &mut Tab {
-        &mut self.tabs[self.active]
+    pub fn current_mut(&mut self) -> Option<&mut Tab> {
+        self.tabs.get_mut(self.active)
     }
 
     pub fn focus(&mut self, index: usize) {
@@ -600,7 +546,7 @@ impl Browser {
     }
 
     pub fn close(&mut self, index: usize) {
-        if self.tabs.len() == 1 {
+        if index >= self.tabs.len() {
             return;
         }
         if let Some([left, right]) = self.pair {
@@ -613,7 +559,7 @@ impl Browser {
         }
         self.tabs.remove(index);
         if self.active > index || self.active == self.tabs.len() {
-            self.active -= 1;
+            self.active = self.active.saturating_sub(1);
         }
     }
 
@@ -621,15 +567,16 @@ impl Browser {
         if self.pair.take().is_some() {
             return;
         }
+        let Some(tab) = self.current() else { return };
+        let account = tab.loc.account;
         let other = self
             .tabs
             .iter()
-            .position(|t| {
-                t.loc.account != self.current().loc.account && t.listing != Listing::Denied
-            })
+            .position(|t| t.loc.account != account && !matches!(t.listing, Listing::Failed(_)))
             .or_else(|| (0..self.tabs.len()).find(|i| *i != self.active))
             .unwrap_or_else(|| {
-                self.tabs.push(Tab::new(self.current().loc.clone()));
+                let loc = self.tabs[self.active].loc.clone();
+                self.tabs.push(Tab::new(loc));
                 self.tabs.len() - 1
             });
         self.pair = Some([self.active, other]);
@@ -648,14 +595,103 @@ impl Browser {
 mod tests {
     use super::*;
 
+    use crate::regions::{BEIJING, OREGON, SHANGHAI};
+
+    fn object(name: &str, size: Option<u64>) -> rummio_core::Object {
+        rummio_core::Object {
+            name: name.into(),
+            size,
+            modified: None,
+            etag: None,
+        }
+    }
+
+    fn workspace() -> Browser {
+        let mut b = Browser::default();
+        let first = b
+            .save_account(None, Provider::Tos, "First", &[BEIJING, SHANGHAI])
+            .unwrap();
+        let second = b
+            .save_account(None, Provider::Tos, "Second", &[BEIJING])
+            .unwrap();
+        let third = b
+            .save_account(None, Provider::S3, "Third", &[OREGON])
+            .unwrap();
+        for (id, region) in [(first, BEIJING), (second, BEIJING), (third, OREGON)] {
+            b.accounts[id.0].buckets.push(Bucket {
+                name: "shared".into(),
+                region,
+                manual: false,
+            });
+            b.add(Location::new(id, "shared", "data/"));
+            let tab = b.current_mut().unwrap();
+            if id == second {
+                tab.fail("Access denied".into());
+            } else {
+                tab.append(vec![object("row", Some(id.0 as u64 + 1))]);
+                tab.step(1);
+            }
+        }
+        b.focus(0);
+        b.favorite(b.tabs[0].loc.clone());
+        b
+    }
+
+    #[test]
+    fn startup_waits_for_a_visible_bucket_and_preserves_user_navigation() {
+        let mut b = Browser::default();
+        b.open_first_bucket();
+        b.split();
+        assert!(b.accounts.is_empty() && b.favorites.is_empty() && b.current().is_none());
+        assert!(b.pair.is_none());
+        assert!(b.go("some-bucket").is_err());
+
+        let first = b
+            .save_account(None, Provider::Tos, "First", &[BEIJING, SHANGHAI])
+            .unwrap();
+        b.accounts[first.0].buckets.push(Bucket {
+            name: "hidden".into(),
+            region: BEIJING,
+            manual: false,
+        });
+        b.save_network(first, BEIJING, Network::Public, "", false)
+            .unwrap();
+        b.add_bucket(first, SHANGHAI, "disabled").unwrap();
+        b.save_account(Some(first), Provider::Tos, "First", &[BEIJING])
+            .unwrap();
+        b.open_first_bucket();
+        assert!(b.current().is_none());
+
+        let second = b
+            .save_account(None, Provider::S3, "Second", &[OREGON])
+            .unwrap();
+        let loc = b.add_bucket(second, OREGON, "visible").unwrap();
+        b.open_first_bucket();
+        assert_eq!(b.current().unwrap().loc, loc);
+        b.go("visible/data").unwrap();
+        b.add_bucket(first, BEIJING, "another").unwrap();
+        b.open_first_bucket();
+        assert_eq!(b.tabs.len(), 1);
+        assert_eq!(
+            b.current().unwrap().loc,
+            Location::new(second, "visible", "data/")
+        );
+        b.close(0);
+        assert!(b.current().is_none());
+        b.open_first_bucket();
+        assert_eq!(b.current().unwrap().loc.account, first);
+    }
+
     #[test]
     fn region_settings_are_isolated_and_preserve_open_locations() {
-        let mut b = Browser::new();
-        let id = AccountId::DEV;
-        let selected = b.current().selected.clone();
+        let mut b = workspace();
+        let id = AccountId(0);
+        b.save_network(id, SHANGHAI, Network::Private, "", true)
+            .unwrap();
+        let selected = b.current().unwrap().selected.clone();
         let favorites = b.favorites.clone();
-        assert_eq!(b.region(&b.current().loc), Some(BEIJING));
-        assert!(b.add_bucket(id, SHANGHAI, "robotics-lab").is_err());
+        assert_eq!(b.region(&b.current().unwrap().loc), Some(BEIJING));
+        assert!(b.add_bucket(id, SHANGHAI, "shared").is_err());
         assert!(
             b.save_network(id, BEIJING, Network::Custom, "", false)
                 .is_err()
@@ -670,10 +706,7 @@ mod tests {
             "tos-cn-shanghai.ivolces.com"
         );
         assert_eq!(
-            b.account(AccountId::PRODUCTION)
-                .config(BEIJING)
-                .unwrap()
-                .network,
+            b.account(AccountId(1)).config(BEIJING).unwrap().network,
             Network::Public
         );
         b.save_account(Some(id), Provider::Tos, "Dev", &[SHANGHAI])
@@ -685,9 +718,9 @@ mod tests {
             b.account(id).config(BEIJING).unwrap().custom_endpoint,
             "storage.example.com"
         );
-        assert_eq!(b.current().selected, selected);
+        assert_eq!(b.current().unwrap().selected, selected);
         assert_eq!(b.favorites, favorites);
-        b.add_bucket(id, BEIJING, "robotics-lab").unwrap();
+        b.add_bucket(id, BEIJING, "shared").unwrap();
         let dev = b.account(id);
         assert_eq!(dev.visible_buckets(dev.config(BEIJING).unwrap()).count(), 1);
     }
@@ -808,7 +841,7 @@ mod tests {
 
     #[test]
     fn new_accounts_get_their_own_bucket_list() {
-        let mut b = Browser::new();
+        let mut b = Browser::default();
         let id = b
             .save_account(None, Provider::S3, " QA ", &[OREGON])
             .unwrap();
@@ -823,89 +856,110 @@ mod tests {
             b.save_account(None, Provider::Tos, "  ", &[BEIJING])
                 .is_err()
         );
-        b.add_bucket(id, OREGON, "robotics-lab").unwrap();
-        assert_eq!(b.uri(&b.current().loc), "s3://robotics-lab/");
-        assert!(b.go("tos://robotics-lab/").is_err());
-        assert_eq!(b.current().loc.account, id);
-        assert_eq!(b.accounts.len(), 4);
+        let loc = b.add_bucket(id, OREGON, "shared").unwrap();
+        b.open(loc);
+        assert_eq!(b.uri(&b.current().unwrap().loc), "s3://shared/");
+        assert!(b.go("tos://shared/").is_err());
+        assert_eq!(b.current().unwrap().loc.account, id);
+        assert_eq!(id, AccountId(0));
+        assert_eq!(b.accounts.len(), 1);
+        assert_eq!(b.current().unwrap().listing, Listing::Pending);
     }
 
     #[test]
     fn manual_bucket_does_not_require_listing_or_change_other_accounts() {
-        let mut b = Browser::new();
-        let id = AccountId::PRODUCTION;
-        assert!(b.account(id).list_denied);
+        let mut b = workspace();
+        let id = AccountId(1);
+        b.save_network(id, BEIJING, Network::Public, "", false)
+            .unwrap();
         let count = b.account(id).buckets.len();
         for invalid in ["", "tos://raw", "raw/path", "bad name"] {
             assert!(b.add_bucket(id, BEIJING, invalid).is_err());
         }
         assert_eq!(b.active, 0);
-        b.add_bucket(id, BEIJING, " raw-data ").unwrap();
+        let loc = b.add_bucket(id, BEIJING, " raw-data ").unwrap();
+        b.open(loc);
         let tabs = b.tabs.len();
-        b.add_bucket(id, BEIJING, "raw-data").unwrap();
+        let loc = b.add_bucket(id, BEIJING, "raw-data").unwrap();
+        b.open(loc);
         assert_eq!(b.tabs.len(), tabs);
-        assert_eq!(b.current().loc, Location::new(id, "raw-data", ""));
-        assert!(matches!(b.current().listing, Listing::Objects(_)));
+        assert_eq!(b.current().unwrap().loc, Location::new(id, "raw-data", ""));
+        assert_eq!(b.current().unwrap().listing, Listing::Pending);
         assert_eq!(b.account(id).buckets.len(), count + 1);
         assert!(
-            !b.account(AccountId::DEV)
+            !b.account(AccountId(0))
                 .buckets
                 .iter()
                 .any(|s| s.name == "raw-data")
         );
-        b.go("tos://robotics-lab/datasets/training/").unwrap();
-        assert_eq!(b.current().listing, Listing::Denied);
-        assert!(b.account(id).list_denied);
+        let a = b.account(id);
+        assert_eq!(
+            a.visible_buckets(a.config(BEIJING).unwrap())
+                .next()
+                .unwrap()
+                .name,
+            "raw-data"
+        );
     }
 
     #[test]
     fn location_keeps_the_original_prefix_and_identity() {
         for prefix in ["", "a//b/", "a///", "/a b/中文", "file%2F"] {
-            let loc = Location::new(AccountId::DEV, "robotics-lab", prefix);
+            let loc = Location::new(AccountId(0), "shared", prefix);
             assert_eq!(
-                Location::parse(AccountId::DEV, Provider::Tos, &loc.uri(Provider::Tos)),
+                Location::parse(AccountId(0), Provider::Tos, &loc.uri(Provider::Tos)),
                 Some(loc.clone())
             );
-            assert!(
-                Location::parse(AccountId::ARCHIVE, Provider::S3, &loc.uri(Provider::Tos))
-                    .is_none()
-            );
+            assert!(Location::parse(AccountId(2), Provider::S3, &loc.uri(Provider::Tos)).is_none());
         }
-        assert!(Location::parse(AccountId::DEV, Provider::Tos, "tos:///missing-bucket").is_none());
-        let mut b = Browser::new();
-        assert!(b.go("tos://robotics-lab/a//b/").is_err());
-        let prod = b.tabs[1].loc.clone();
-        assert_eq!(prod.uri(Provider::Tos), b.tabs[0].loc.uri(Provider::Tos));
-        b.favorite(prod.clone());
-        assert!(b.favorites.contains(&prod));
+        assert!(Location::parse(AccountId(0), Provider::Tos, "tos:///missing-bucket").is_none());
+        let mut b = workspace();
+        assert!(b.go("tos://shared/a//b/").is_err());
+        let second = b.tabs[1].loc.clone();
+        assert_eq!(second.uri(Provider::Tos), b.tabs[0].loc.uri(Provider::Tos));
+        b.favorite(second.clone());
+        assert!(b.favorites.contains(&second));
         assert!(b.favorites.contains(&b.tabs[0].loc));
-        b.open(prod);
+        b.open(second);
         assert_eq!(b.active, 1);
-        assert_eq!(b.current().listing, Listing::Denied);
+        assert_eq!(
+            b.current().unwrap().listing,
+            Listing::Failed("Access denied".into())
+        );
         b.open(b.tabs[0].loc.clone());
-        assert_eq!(b.current().selected.as_ref().unwrap().size, "100 GB");
-        assert_eq!(b.tabs[1].listing, Listing::Denied);
+        assert_eq!(
+            b.current().unwrap().selected.as_ref().unwrap().length,
+            Some(1)
+        );
+        assert_eq!(b.tabs[1].listing, Listing::Failed("Access denied".into()));
     }
 
     #[test]
     fn split_preserves_selection_and_history_on_each_side() {
-        let mut b = Browser::new();
+        let mut b = workspace();
         b.split();
         assert_eq!(b.pair, Some([0, 2]));
         b.focus(2);
-        assert_eq!(b.current().selected.as_ref().unwrap().size, "97 GB");
-        let archive = b.current().loc.clone();
+        assert_eq!(
+            b.current().unwrap().selected.as_ref().unwrap().length,
+            Some(3)
+        );
+        let original = b.current().unwrap().loc.clone();
         b.current_mut()
-            .navigate(Location::new(AccountId::ARCHIVE, "research-archive", ""));
-        assert!(b.current().selected.is_none());
+            .unwrap()
+            .navigate(Location::new(AccountId(2), "shared", ""));
+        assert!(b.current().unwrap().selected.is_none());
         b.focus(0);
-        assert!(b.current().back.is_empty());
-        assert_eq!(b.current().selected.as_ref().unwrap().size, "100 GB");
+        assert!(b.current().unwrap().back.is_empty());
+        assert_eq!(
+            b.current().unwrap().selected.as_ref().unwrap().length,
+            Some(1)
+        );
         b.focus(2);
-        b.current_mut().history(false);
-        assert_eq!(b.current().loc, archive);
-        b.current_mut().history(true);
-        assert!(b.current().loc.prefix.is_empty());
+        b.current_mut().unwrap().history(false);
+        assert_eq!(b.current().unwrap().loc, original);
+        b.current_mut().unwrap().history(true);
+        assert!(b.current().unwrap().loc.prefix.is_empty());
         b.split();
         assert!(b.pair.is_none());
         assert_eq!(b.active, 2);
@@ -913,18 +967,18 @@ mod tests {
 
     #[test]
     fn closing_tabs_keeps_the_visible_panes_valid() {
-        let mut b = Browser::new();
+        let mut b = workspace();
         b.split();
         b.close(1);
         assert_eq!(b.pair, Some([0, 1]));
         b.close(0);
-        assert_eq!(b.current().loc.account, AccountId::ARCHIVE);
+        assert_eq!(b.current().unwrap().loc.account, AccountId(2));
         assert_eq!(b.pair, None);
         b.split();
         assert_eq!(b.pair, Some([0, 1]));
-        b.add(Location::new(AccountId::DEV, "robotics-lab", "scratch/"));
+        b.add(Location::new(AccountId(0), "shared", "scratch/"));
         assert_eq!(b.pair, Some([2, 1]));
-        assert_eq!(b.current().listing, Listing::Objects(vec![]));
+        assert_eq!(b.current().unwrap().listing, Listing::Pending);
         b.close(2);
         assert_eq!(b.active, 1);
         assert!(b.pair.is_none());
@@ -932,8 +986,13 @@ mod tests {
 
     #[test]
     fn sorting_keeps_directories_first_and_selection_on_the_same_key() {
-        let mut b = Browser::new();
-        let tab = b.current_mut();
+        let mut tab = Tab::new(Location::new(AccountId(0), "data", ""));
+        tab.append(vec![
+            object("large", Some(99)),
+            object("folder/", None),
+            object("small.json", Some(2)),
+        ]);
+        tab.step(1);
         let selected = tab.selected.clone();
         tab.sort_by(Column::Size);
         assert_eq!(tab.rows.last().cloned(), selected);
@@ -943,12 +1002,12 @@ mod tests {
         assert_eq!(tab.selected, selected);
         tab.filter("JSON".into());
         assert!(tab.selected.is_none());
-        assert_eq!(tab.rows.len(), 3);
+        assert_eq!(tab.rows.len(), 1);
         tab.step(1);
         assert_eq!(tab.selected, Some(tab.rows[0].clone()));
         tab.filter("missing".into());
         tab.step(-1);
         assert!(tab.selected.is_none());
-        assert!(matches!(tab.listing, Listing::Objects(ref rows) if rows.len()==17));
+        assert!(matches!(tab.listing, Listing::Objects(ref rows) if rows.len()==3));
     }
 }

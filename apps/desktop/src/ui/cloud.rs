@@ -4,36 +4,36 @@ use crate::{
     regions::{Bucket, RegionConfig},
     strings,
 };
-use rummio_core::{Account, Client, Credentials, Source, State};
+use rummio_core::{Account, Client, Credentials, Favorite, Source, State};
 
 impl CloudAccount {
     fn record(&self) -> Account {
-        let mut account = Account::new(self.name.clone(), self.provider);
-        if let Some((id, revision)) = &self.binding {
-            account.id = id.clone();
-            account.revision = *revision;
+        Account {
+            id: self.id.clone(),
+            revision: self.revision,
+            name: self.name.clone(),
+            provider: self.provider,
+            regions: self
+                .regions
+                .iter()
+                .map(|r| rummio_core::Region {
+                    code: r.region.code.into(),
+                    enabled: r.enabled,
+                    network: r.network,
+                    custom_endpoint: r.custom_endpoint.clone(),
+                    discover: r.discover,
+                })
+                .collect(),
+            buckets: self
+                .buckets
+                .iter()
+                .map(|b| rummio_core::Bucket {
+                    name: b.name.clone(),
+                    region: b.region.code.into(),
+                    manual: b.manual,
+                })
+                .collect(),
         }
-        account.regions = self
-            .regions
-            .iter()
-            .map(|r| rummio_core::Region {
-                code: r.region.code.into(),
-                enabled: r.enabled,
-                network: r.network,
-                custom_endpoint: r.custom_endpoint.clone(),
-                discover: r.discover,
-            })
-            .collect();
-        account.buckets = self
-            .buckets
-            .iter()
-            .map(|b| rummio_core::Bucket {
-                name: b.name.clone(),
-                region: b.region.code.into(),
-                manual: b.manual,
-            })
-            .collect();
-        account
     }
 
     fn from_record(a: Account) -> Result<Self, String> {
@@ -70,14 +70,44 @@ impl CloudAccount {
             })
             .collect::<Result<_, String>>()?;
         Ok(Self {
-            binding: Some((a.id, a.revision)),
+            id: a.id,
+            revision: a.revision,
             provider: a.provider,
             name: a.name,
             regions,
             buckets,
-            list_denied: false,
         })
     }
+}
+
+fn restore_browser(
+    accounts: Vec<Account>,
+    favorites: Vec<Favorite>,
+) -> Result<(Browser, Option<String>), String> {
+    let mut browser = Browser::default();
+    let mut notice = None;
+    for account in accounts {
+        match CloudAccount::from_record(account) {
+            Ok(account) => browser.accounts.push(account),
+            Err(error) => notice = Some(error),
+        }
+    }
+    if browser.accounts.is_empty()
+        && let Some(error) = notice
+    {
+        return Err(error);
+    }
+    for fav in favorites {
+        if let Some(i) = browser.accounts.iter().position(|a| a.id == fav.account) {
+            browser
+                .favorites
+                .push(Location::new(AccountId(i), &fav.bucket, &fav.prefix));
+        } else {
+            notice.get_or_insert_with(|| strings::MISSING_FAVORITE.into());
+        }
+    }
+    browser.open_first_bucket();
+    Ok((browser, notice))
 }
 
 impl Workspace {
@@ -92,64 +122,21 @@ impl Workspace {
                 let catalog = client.catalog().await?;
                 Ok::<_, rummio_core::Error>((client, accounts, favorites, catalog))
             }
-            .await;
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|(client, accounts, favorites, catalog)| {
+                let (browser, notice) = restore_browser(accounts, favorites)?;
+                Ok((client, browser, notice, catalog))
+            });
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((client, accounts, favorites, catalog)) => {
+                    Ok((client, browser, notice, catalog)) => {
                         this.cloud = Some(client);
+                        this.browser = browser;
+                        this.notice = notice;
                         this.catalog = catalog;
-                        for account in accounts {
-                            match CloudAccount::from_record(account) {
-                                Ok(a) => this.browser.accounts.push(a),
-                                Err(e) => this.notice = Some(e),
-                            }
-                        }
-                        if this.browser.accounts.iter().any(|a| a.binding.is_some()) {
-                            this.browser.favorites.clear();
-                        }
-                        for fav in favorites {
-                            if let Some(index) = this.browser.accounts.iter().position(|a| {
-                                a.binding.as_ref().is_some_and(|(id, _)| *id == fav.account)
-                            }) {
-                                this.browser.favorites.push(Location::new(
-                                    AccountId(index),
-                                    &fav.bucket,
-                                    &fav.prefix,
-                                ));
-                            } else {
-                                this.notice = Some(strings::MISSING_FAVORITE.into())
-                            }
-                        }
-                        if this.browser.accounts.len() > 3
-                            && this.browser.tabs.len() == 3
-                            && this.browser.active == 0
-                            && this.browser.current().back.is_empty()
-                            && this.editor.is_none()
-                        {
-                            this.collapsed.extend([
-                                AccountId::DEV,
-                                AccountId::PRODUCTION,
-                                AccountId::ARCHIVE,
-                            ]);
-                            if let Some(loc) =
-                                this.browser.accounts.iter().enumerate().skip(3).find_map(
-                                    |(i, a)| {
-                                        a.regions.iter().find_map(|r| {
-                                            a.visible_buckets(r)
-                                                .next()
-                                                .map(|b| Location::new(AccountId(i), &b.name, ""))
-                                        })
-                                    },
-                                )
-                            {
-                                this.browser.add(loc);
-                                this.browser.tabs.drain(..3);
-                                this.browser.active = 0;
-                                this.browser.pair = None;
-                            }
-                        }
                     }
-                    Err(error) => this.notice = Some(error.to_string()),
+                    Err(error) => this.load_error = Some(error),
                 }
                 cx.notify();
             });
@@ -175,8 +162,7 @@ impl Workspace {
                 id
             }
             Edit::Bucket(id, region) => {
-                draft.add_bucket(id, region, &value)?;
-                let mut loc = draft.current().loc.clone();
+                let mut loc = draft.add_bucket(id, region, &value)?;
                 if let Some(field) = &editor.prefix {
                     loc.prefix = field.read(cx).value().to_string();
                     if !loc.prefix.is_empty() && !loc.prefix.ends_with('/') {
@@ -190,14 +176,14 @@ impl Workspace {
             _ => unreachable!(),
         };
         let current = draft.accounts.remove(id.0);
-        if id.0 <= AccountId::ARCHIVE.0 {
-            self.saved(id, current, open, window, cx);
-            return Ok(());
-        }
         let client = self.cloud.clone().ok_or(strings::STATE_UNAVAILABLE)?;
         let credentials = if let Some(inputs) = &editor.secrets {
             let [ak, sk, token] = inputs.each_ref().map(|e| e.read(cx).value().to_string());
-            if current.binding.is_some() && ak.is_empty() && sk.is_empty() && token.is_empty() {
+            if matches!(editor.mode, Edit::Account(Some(_), _))
+                && ak.is_empty()
+                && sk.is_empty()
+                && token.is_empty()
+            {
                 None
             } else {
                 Some(Credentials::new(ak, sk, token).map_err(|e| e.to_string())?)
@@ -245,28 +231,23 @@ impl Workspace {
         if id.0 == self.browser.accounts.len() {
             self.browser.accounts.push(current);
             self.tree_scroll.set_offset(point(px(0.), px(0.)));
-            self.collapsed
-                .extend([AccountId::DEV, AccountId::PRODUCTION, AccountId::ARCHIVE]);
         } else {
-            let live = current.binding.is_some();
             self.browser.accounts[id.0] = current;
-            if live {
-                for tab in &mut self.browser.tabs {
-                    if tab.loc.account == id {
-                        tab.refresh();
-                    }
+            for tab in &mut self.browser.tabs {
+                if tab.loc.account == id {
+                    tab.refresh();
                 }
             }
         }
         self.discovery.remove(&id);
-        if open.is_none() {
-            self.discover(id, cx);
-        }
         if let Some(loc) = open {
             if let Some(region) = self.browser.region(&loc) {
                 self.folded_regions.remove(&(id, region));
             }
             self.browser.open(loc);
+        } else {
+            self.browser.open_first_bucket();
+            self.discover(id, cx);
         }
         self.editor = None;
         self.focus.focus(window, cx);
@@ -285,9 +266,7 @@ impl Workspace {
         for (i, tab) in self.browser.tabs.iter_mut().enumerate() {
             if i == active || pair.is_some_and(|p| p.contains(&i)) {
                 tab.last_visible = self.next_request;
-            } else if self.browser.accounts[tab.loc.account.0].binding.is_some()
-                && (tab.request.is_some() || matches!(tab.listing, Listing::Objects(_)))
-            {
+            } else if tab.request.is_some() || matches!(tab.listing, Listing::Objects(_)) {
                 inactive.push((tab.last_visible, i));
             }
         }
@@ -303,12 +282,9 @@ impl Workspace {
                 continue;
             }
             let account = &self.browser.accounts[tab.loc.account.0];
-            let Some((id, revision)) = &account.binding else {
-                continue;
-            };
             let source = Source {
-                account: id.clone(),
-                revision: *revision,
+                account: account.id.clone(),
+                revision: account.revision,
                 bucket: tab.loc.bucket.clone(),
             };
             tab.io = Default::default();
@@ -422,11 +398,12 @@ impl Workspace {
         {
             return;
         }
-        let (Some(binding), Some(client)) = (account.binding.clone(), self.cloud.clone()) else {
+        let Some(client) = self.cloud.clone() else {
             return;
         };
         self.discovery.insert(id, Discovery::Loading);
-        let (name, revision) = binding.clone();
+        let name = account.id.clone();
+        let revision = account.revision;
         let work = tokio::spawn(async move { client.discover(name, revision).await });
         cx.spawn(async move |this, cx| {
             let result = work
@@ -435,7 +412,7 @@ impl Workspace {
                 .map_err(|e| e.to_string())
                 .and_then(CloudAccount::from_record);
             let _ = this.update(cx, |this, cx| {
-                if this.browser.account(id).binding.as_ref() != Some(&binding) {
+                if this.browser.account(id).revision != revision {
                     return;
                 }
                 match result {
@@ -451,6 +428,7 @@ impl Workspace {
                             }
                         }
                         this.browser.accounts[id.0] = a;
+                        this.browser.open_first_bucket();
                     }
                     Err(e) => {
                         this.discovery.insert(id, Discovery::Failed(e));
@@ -463,11 +441,11 @@ impl Workspace {
     }
 
     pub(super) fn toggle_favorite(&mut self, cx: &mut Context<Self>) {
-        let loc = self.browser.current().loc.clone();
-        let Some((account, _)) = self.browser.account(loc.account).binding.clone() else {
-            self.browser.favorite(loc);
+        let Some(tab) = self.browser.current() else {
             return;
         };
+        let loc = tab.loc.clone();
+        let account = self.browser.account(loc.account).id.clone();
         let Some(client) = self.cloud.clone() else {
             return;
         };
@@ -500,16 +478,16 @@ impl Workspace {
     }
 
     pub(super) fn selected_target(&self) -> Option<Target> {
-        let tab = self.browser.current();
+        let tab = self.browser.current()?;
         let name = tab.selected_name();
         if name.is_empty() && tab.loc.prefix.is_empty() {
             return None;
         }
-        let (account, revision) = self.browser.account(tab.loc.account).binding.clone()?;
+        let account = self.browser.account(tab.loc.account);
         Some(Target {
             source: Source {
-                account,
-                revision,
+                account: account.id.clone(),
+                revision: account.revision,
                 bucket: tab.loc.bucket.clone(),
             },
             key: format!("{}{}", tab.loc.prefix, name),
@@ -517,7 +495,7 @@ impl Workspace {
     }
 
     pub(super) fn data_target(&self) -> Option<(Target, rummio_core::Format)> {
-        let detected = self.browser.current().detected()?;
+        let detected = self.browser.current()?.detected()?;
         let format = detected.format()?;
         let mut target = self.selected_target()?;
         if let rummio_core::Detection::IcebergMetadata(key) = detected {
@@ -539,7 +517,9 @@ impl Workspace {
         };
         self.next_request += 1;
         let id = self.next_request;
-        let tab = self.browser.current_mut();
+        let Some(tab) = self.browser.current_mut() else {
+            return;
+        };
         let name = tab.selected_name().to_owned();
         let meter = rummio_core::Meter::default();
         tab.io = meter.clone();
@@ -557,7 +537,9 @@ impl Workspace {
                 .map_err(|e| e.to_string());
             let _ = cx.update(|window, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    let tab = this.browser.current_mut();
+                    let Some(tab) = this.browser.current_mut() else {
+                        return;
+                    };
                     if tab.detecting.as_ref().is_none_or(|d| d.id != id) {
                         return;
                     }
@@ -603,7 +585,9 @@ impl Workspace {
             result: None,
         });
         let meter = rummio_core::Meter::default();
-        self.browser.current_mut().io = meter.clone();
+        if let Some(tab) = self.browser.current_mut() {
+            tab.io = meter.clone();
+        }
         let work = tokio::spawn(async move { client.stat(source, &key, meter).await });
         cx.spawn(async move |this, cx| {
             let result = work
@@ -620,5 +604,47 @@ impl Workspace {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Account, AccountId, Browser, Favorite, Location, Provider, restore_browser};
+    use crate::regions::BEIJING;
+
+    #[test]
+    fn restore_distinguishes_unreadable_accounts_from_first_launch() {
+        let (empty, notice) = restore_browser(vec![], vec![]).unwrap();
+        assert!(empty.accounts.is_empty() && empty.current().is_none() && notice.is_none());
+
+        let mut draft = Browser::default();
+        let id = draft
+            .save_account(None, Provider::Tos, "Saved", &[BEIJING])
+            .unwrap();
+        draft.add_bucket(id, BEIJING, "shared").unwrap();
+        let saved = draft.account(id).record();
+        let mut unknown = Account::new("Other".into(), Provider::Tos);
+        unknown.regions = saved.regions.clone();
+        unknown.regions[0].code = "unknown-region".into();
+        assert!(restore_browser(vec![unknown.clone()], vec![]).is_err());
+
+        let favorites = [&unknown, &saved].map(|a| Favorite {
+            account: a.id.clone(),
+            bucket: "shared".into(),
+            prefix: "data/".into(),
+        });
+        let (browser, notice) =
+            restore_browser(vec![unknown, saved.clone()], favorites.into()).unwrap();
+        assert!(notice.unwrap().contains("unknown-region"));
+        assert_eq!(browser.accounts.len(), 1);
+        assert_eq!(browser.account(AccountId(0)).id, saved.id);
+        assert_eq!(
+            browser.favorites,
+            [Location::new(AccountId(0), "shared", "data/")]
+        );
+        assert_eq!(
+            browser.current().unwrap().loc,
+            Location::new(AccountId(0), "shared", "")
+        );
     }
 }

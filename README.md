@@ -1,6 +1,6 @@
 # Rummio
 
-Rummio is a macOS app for managing cloud storage and data lakes. The desktop browser supports TOS and Amazon S3. Sample accounts use offline data.
+Rummio is a macOS app for managing cloud storage and data lakes. The desktop browser supports TOS and Amazon S3.
 
 ## Install
 
@@ -33,7 +33,7 @@ The notification uses the `HOMEBREW_DDUPG_DISPATCH_TOKEN` Actions secret with Co
 
 ## Cloud accounts
 
-Add an account and enable the regions you use. If bucket discovery is unavailable, use **+** next to a region to enter a bucket and optional prefix. Favorites stay with their original account. Only use endpoints you trust. Account settings and encrypted credentials live under `~/Library/Application Support/Rummio`. macOS Keychain holds the encryption key. The desktop app and MCP helper each unlock it on first use.
+On first launch, choose **Add cloud account** (⌘N), select Volcengine TOS or Amazon S3, enter your credentials and enable the regions you use. Rummio opens the first visible bucket when one is available. If bucket discovery is unavailable, use **+** next to a region to enter a bucket and optional prefix. Favorites stay with their original account. Only use endpoints you trust. Account settings and encrypted credentials live under `~/Library/Application Support/Rummio`. macOS Keychain holds the encryption key. The desktop app and MCP helper each unlock it on first use.
 
 To import credentials saved by earlier builds, run `target/compact/Rummio.app/Contents/MacOS/rummio --import-keychain-accounts "Account name"`. The original Keychain entries are preserved.
 

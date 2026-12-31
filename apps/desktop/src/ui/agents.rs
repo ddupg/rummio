@@ -5,10 +5,10 @@ use rummio_core::Source;
 impl Workspace {
     pub(super) fn agents_form(&self, editor: &Editor, cx: &Context<Self>) -> Div {
         let p = self.colors;
-        let loc = &self.browser.current().loc;
-        let account = self.browser.account(loc.account);
         let mut body = col().gap(px(10.));
-        if account.binding.is_some() {
+        if let Some(tab) = self.browser.current() {
+            let loc = &tab.loc;
+            let account = self.browser.account(loc.account);
             body = body
                 .child(
                     div()
@@ -140,13 +140,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let client = self.cloud.clone().ok_or(strings::STATE_UNAVAILABLE)?;
-        let loc = self.browser.current().loc.clone();
-        let (account, revision) = self
+        let loc = self
             .browser
-            .account(loc.account)
-            .binding
-            .clone()
-            .ok_or(strings::CHOOSE_SCOPE)?;
+            .current()
+            .ok_or(strings::CHOOSE_SCOPE)?
+            .loc
+            .clone();
+        let account = self.browser.account(loc.account);
         let name = self
             .editor
             .as_ref()
@@ -161,8 +161,8 @@ impl Workspace {
         }
         let command = std::env::current_exe().map_err(|_| strings::MCP_PATH)?;
         let source = Source {
-            account,
-            revision,
+            account: account.id.clone(),
+            revision: account.revision,
             bucket: loc.bucket,
         };
         let preview = self.editor.as_ref().is_some_and(|e| e.preview_access);
