@@ -27,7 +27,22 @@ build="${CARGO_TARGET_DIR:-target}/$profile"
 dir="${RUMMIO_PACKAGE_DIR:-$build}"
 mkdir -p "$dir"
 stage=$(mktemp -d "$dir/package.XXXXXX")
+mounted=false
+detach_image() {
+    local delay
+    for delay in 0 1 2 4; do
+        sleep "$delay"
+        if hdiutil detach "$stage/mount" >/dev/null; then
+            mounted=false
+            return 0
+        fi
+    done
+    return 1
+}
 cleanup() {
+    if [[ "$mounted" == true ]]; then
+        detach_image || return 1
+    fi
     if [[ -d "$stage/previous.app" && ! -e "$dir/Rummio.app" ]]; then
         mv "$stage/previous.app" "$dir/Rummio.app" || return 1
     fi
@@ -47,9 +62,17 @@ codesign --force --sign "$identity" --timestamp=none "$app"
 codesign --verify --strict --deep "$app"
 
 if [[ "${1:-}" == --dmg ]]; then
-    hdiutil create -quiet -srcfolder "$stage/image" -volname Rummio -fs HFS+ \
-        -format ULMO "$stage/Rummio.dmg"
-    hdiutil verify -quiet "$stage/Rummio.dmg"
+    # Keep the writable volume out of /Volumes and wait for a clean unmount before compression.
+    size_kb=$(du -sk "$app" | cut -f1)
+    mkdir "$stage/mount"
+    hdiutil create -size "$((size_kb + 32768))k" -fs HFS+ -volname Rummio \
+        -nospotlight "$stage/staging.dmg" >/dev/null
+    hdiutil attach -nobrowse -mountpoint "$stage/mount" "$stage/staging.dmg" >/dev/null
+    mounted=true
+    ditto "$app" "$stage/mount/Rummio.app"
+    detach_image
+    hdiutil convert "$stage/staging.dmg" -format ULMO -o "$stage/Rummio.dmg" >/dev/null
+    hdiutil verify "$stage/Rummio.dmg" >/dev/null
 fi
 
 # Publish only verified artifacts. A cancelled signing prompt must leave the last build usable.
