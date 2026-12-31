@@ -411,7 +411,7 @@ impl Workspace {
             })
     }
 
-    fn network_form(
+    fn region_form(
         &self,
         editor: &Editor,
         id: AccountId,
@@ -503,10 +503,10 @@ impl Workspace {
                             .text_color(p.quiet),
                     ),
             ),
-            Edit::Network(id, region) => (
+            Edit::RegionSettings(id, region) => (
                 crate::strings::REGION_SETTINGS,
                 crate::strings::SAVE_CHANGES,
-                self.network_form(editor, id, region, cx),
+                self.region_form(editor, id, region, cx),
             ),
             _ => unreachable!("inline editors have no dialog"),
         };

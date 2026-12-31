@@ -1,7 +1,6 @@
 {
   "Tos": {
     "endpoint_template": "tos-{region}.volces.com",
-    "legacy_private_template": "tos-{region}.ivolces.com",
     "regions": [
       {"code": "cn-beijing", "name": "Beijing"},
       {"code": "cn-shanghai", "name": "Shanghai"},

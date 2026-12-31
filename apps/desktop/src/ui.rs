@@ -6,7 +6,7 @@ mod cloud;
 mod measure;
 mod region_picker;
 mod settings;
-use crate::regions::{Network, ProviderRegions, Region};
+use crate::regions::{ProviderRegions, Region};
 mod inspector;
 mod pane;
 #[cfg(feature = "parquet")]
@@ -38,7 +38,7 @@ enum Edit {
     Catalog(catalog::Form),
     Account(Option<AccountId>, Provider),
     Bucket(AccountId, Region),
-    Network(AccountId, Region),
+    RegionSettings(AccountId, Region),
 }
 
 impl Edit {
@@ -189,7 +189,7 @@ impl Workspace {
                     if let Some(config) = account.and_then(|a| a.compatible_region()) {
                         discover = config.discover;
                         settings::Connection::Compatible(settings::CompatibleFields::new(
-                            &config.custom_endpoint,
+                            &config.endpoint,
                             config.region.code(),
                             window,
                             cx,
@@ -204,17 +204,14 @@ impl Workspace {
                 (name, crate::strings::NAME_HINT)
             }
             Edit::Bucket(..) => (String::new(), crate::strings::BUCKET_HINT),
-            Edit::Network(id, region) => {
+            Edit::RegionSettings(id, region) => {
                 let config = self
                     .browser
                     .account(id)
                     .config(region)
                     .expect("configured region");
                 discover = config.discover;
-                (
-                    config.endpoint(self.browser.account(id).provider),
-                    crate::strings::ENDPOINT_HINT,
-                )
+                (config.endpoint.clone(), crate::strings::ENDPOINT_HINT)
             }
         };
         let field = cx.new(|cx| {
@@ -383,7 +380,7 @@ impl Workspace {
                 self.edit(Edit::Account(Some(id), provider), window, cx);
             }
             AddBucket(id, region) => self.edit(Edit::Bucket(id, region), window, cx),
-            RegionSettings(id, region) => self.edit(Edit::Network(id, region), window, cx),
+            RegionSettings(id, region) => self.edit(Edit::RegionSettings(id, region), window, cx),
             Fold(id, region) => {
                 if !self.folded_regions.remove(&(id, region.clone())) {
                     self.folded_regions.insert((id, region));

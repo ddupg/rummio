@@ -20,8 +20,7 @@ impl CloudAccount {
                 .map(|r| rummio_core::Region {
                     code: r.region.code().into(),
                     enabled: r.enabled,
-                    network: r.network,
-                    custom_endpoint: r.custom_endpoint.clone(),
+                    endpoint: r.endpoint.clone(),
                     discover: r.discover,
                 })
                 .collect(),
@@ -55,8 +54,7 @@ impl CloudAccount {
                 Ok(RegionConfig {
                     region: lookup(&r.code)?,
                     enabled: r.enabled,
-                    network: r.network,
-                    custom_endpoint: r.custom_endpoint,
+                    endpoint: r.endpoint,
                     discover: r.discover,
                 })
             })
@@ -198,7 +196,7 @@ impl Workspace {
                     }
                 }
             }
-            Edit::Network(id, region) => {
+            Edit::RegionSettings(id, region) => {
                 draft.save_endpoint(id, &region, &value, Some(editor.discover))?;
                 id
             }
@@ -718,10 +716,7 @@ mod tests {
             let selection = [region.clone(), second.clone()];
             let id = b.save_account(None, provider, "Lab", &selection).unwrap();
             assert_eq!(
-                b.account(id)
-                    .config(region.clone())
-                    .unwrap()
-                    .endpoint(provider),
+                b.account(id).config(region.clone()).unwrap().endpoint,
                 expected
             );
             b.save_endpoint(id, &region, expected, None).unwrap();

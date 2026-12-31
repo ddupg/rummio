@@ -1,5 +1,5 @@
 use crate::listing::{Entry, Listing};
-use crate::regions::{Bucket, Network, Region, RegionConfig};
+use crate::regions::{Bucket, Region, RegionConfig};
 use gpui_kit::{ScrollStrategy, UniformListScrollHandle};
 
 pub use rummio_core::Provider;
@@ -28,7 +28,11 @@ impl CloudAccount {
             name: account.name,
             provider,
             s3_compatible: false,
-            regions: regions.iter().cloned().map(RegionConfig::new).collect(),
+            regions: regions
+                .iter()
+                .cloned()
+                .map(|r| RegionConfig::new(provider, r))
+                .collect(),
             buckets: vec![],
         }
     }
@@ -450,8 +454,7 @@ impl Browser {
         let config = RegionConfig {
             region: region.clone(),
             enabled: true,
-            network: Network::Custom,
-            custom_endpoint: endpoint,
+            endpoint,
             discover,
         };
         if let Some(id) = existing {
@@ -459,7 +462,7 @@ impl Browser {
             let old = account
                 .compatible_region()
                 .ok_or(crate::strings::PROVIDER_LOCKED)?;
-            if old.custom_endpoint != config.custom_endpoint || old.region != region {
+            if old.endpoint != config.endpoint || old.region != region {
                 account.buckets.retain(|b| b.manual);
                 for bucket in &mut account.buckets {
                     bucket.region = region.clone();
@@ -503,7 +506,9 @@ impl Browser {
             }
             for region in regions {
                 if account.config(region.clone()).is_none() {
-                    account.regions.push(RegionConfig::new(region.clone()));
+                    account
+                        .regions
+                        .push(RegionConfig::new(provider, region.clone()));
                 }
             }
             return Ok(id);
@@ -534,8 +539,7 @@ impl Browser {
         rummio_core::https_endpoint(endpoint)
             .map_err(|_| crate::strings::INVALID_HTTPS_ENDPOINT)?;
         // Persist the address the user confirmed, even if a later catalog changes its default.
-        config.network = Network::Custom;
-        config.custom_endpoint = endpoint.to_owned();
+        config.endpoint = endpoint.to_owned();
         if let Some(discover) = discover {
             config.discover = discover;
         }
@@ -751,8 +755,7 @@ mod tests {
     fn region_settings_are_isolated_and_preserve_open_locations() {
         let mut b = workspace();
         let id = AccountId(0);
-        b.accounts[id.0].regions[1].network = Network::Private;
-        b.save_endpoint(id, &SHANGHAI, "tos-cn-shanghai.ivolces.com", None)
+        b.save_endpoint(id, &SHANGHAI, "shanghai.example.com", None)
             .unwrap();
         let selected = b.current().unwrap().selected.clone();
         let favorites = b.favorites.clone();
@@ -765,12 +768,12 @@ mod tests {
         let dev = b.account(id);
         assert_eq!(dev.visible_buckets(dev.config(BEIJING).unwrap()).count(), 0);
         assert_eq!(
-            dev.config(SHANGHAI).unwrap().endpoint(dev.provider),
-            "tos-cn-shanghai.ivolces.com"
+            dev.config(SHANGHAI).unwrap().endpoint,
+            "shanghai.example.com"
         );
         assert_eq!(
-            b.account(AccountId(1)).config(BEIJING).unwrap().network,
-            Network::Public
+            b.account(AccountId(1)).config(BEIJING).unwrap().endpoint,
+            "tos-cn-beijing.volces.com"
         );
         b.save_account(Some(id), Provider::Tos, "Dev", &[SHANGHAI])
             .unwrap();
@@ -778,7 +781,7 @@ mod tests {
         b.save_account(Some(id), Provider::Tos, "Dev", &[BEIJING, SHANGHAI])
             .unwrap();
         assert_eq!(
-            b.account(id).config(BEIJING).unwrap().custom_endpoint,
+            b.account(id).config(BEIJING).unwrap().endpoint,
             "storage.example.com"
         );
         assert_eq!(b.current().unwrap().selected, selected);

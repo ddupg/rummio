@@ -195,8 +195,7 @@ impl State {
                 suggestions.push(super::Region {
                     code: b.region.clone(),
                     enabled: false,
-                    network: super::Network::Public,
-                    custom_endpoint: String::new(),
+                    endpoint: super::default_endpoint(account.provider, &b.region),
                     discover: true,
                 });
             }
@@ -362,7 +361,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Bucket, Network, Provider, Region};
+    use crate::{Bucket, Provider, Region};
     use std::{
         collections::HashMap,
         sync::{
@@ -409,8 +408,7 @@ mod tests {
         account.regions.push(Region {
             code: "cn-beijing".into(),
             enabled: true,
-            network: Network::Public,
-            custom_endpoint: String::new(),
+            endpoint: crate::default_endpoint(Provider::Tos, "cn-beijing"),
             discover: true,
         });
         account.buckets.push(Bucket {
@@ -432,10 +430,9 @@ mod tests {
         a.s3_compatible = true;
         a.regions[0].code = "lab_1.eu".into();
         a.buckets.clear();
+        a.regions[0].endpoint.clear();
         assert!(a.validate().is_err());
-        a.regions[0].network = Network::Custom;
-        assert!(a.validate().is_err());
-        a.regions[0].custom_endpoint = "https://lab.example:9443".into();
+        a.regions[0].endpoint = "https://lab.example:9443".into();
         let saved = state.save(a, Some(example())).unwrap();
         let listed = ["", "elsewhere"]
             .into_iter()
@@ -1084,6 +1081,7 @@ mod tests {
             Credentials::new(var("RUMMIO_TEST_AK"), var("RUMMIO_TEST_SK"), String::new()).unwrap();
         let mut a = account("integration");
         a.regions[0].code = var("RUMMIO_TEST_REGION");
+        a.regions[0].endpoint = crate::default_endpoint(a.provider, &a.regions[0].code);
         a.buckets[0].region = a.regions[0].code.clone();
         a.buckets[0].name = var("RUMMIO_TEST_BUCKET");
         let a = state.save(a, Some(creds)).unwrap();
@@ -1116,6 +1114,7 @@ mod tests {
             Credentials::new(var("RUMMIO_TEST_AK"), var("RUMMIO_TEST_SK"), String::new()).unwrap();
         let mut a = account("integration");
         a.regions[0].code = var("RUMMIO_TEST_REGION");
+        a.regions[0].endpoint = crate::default_endpoint(a.provider, &a.regions[0].code);
         a.buckets[0].region = a.regions[0].code.clone();
         a.buckets[0].name = var("RUMMIO_TEST_BUCKET");
         let a = state.save(a, Some(creds)).unwrap();

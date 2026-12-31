@@ -123,8 +123,7 @@ impl Workspace {
                 for config in account.regions.iter().filter(|c| c.enabled) {
                     let region = &config.region;
                     let folded = self.folded_regions.contains(&(id, region.clone()));
-                    let title =
-                        format!("{} · {}", region.code(), config.endpoint(account.provider));
+                    let title = format!("{} · {}", region.code(), config.endpoint);
                     let mut branch = col()
                         .id(SharedString::from(region.code().to_owned()))
                         .flex_none()

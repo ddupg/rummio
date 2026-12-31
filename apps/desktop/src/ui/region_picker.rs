@@ -1,6 +1,7 @@
 use super::*;
-use crate::{browser::CloudAccount, regions::RegionConfig, strings};
+use crate::{browser::CloudAccount, strings};
 use gpui_kit::component::scroll::ScrollableElement;
+use rummio_core::default_endpoint;
 
 struct Choice {
     region: Region,
@@ -72,9 +73,11 @@ impl RegionPicker {
                 seen.insert(config.region.clone());
                 let mut choice = Choice::new(config.region.clone());
                 choice.enabled = config.enabled;
-                if config.enabled || config.network != Network::Public {
+                if config.enabled
+                    || config.endpoint != default_endpoint(provider, config.region.code())
+                {
                     choice.endpoint = Some(Self::field(
-                        config.endpoint(provider),
+                        config.endpoint.clone(),
                         &mut events,
                         window,
                         cx,
@@ -149,7 +152,7 @@ impl RegionPicker {
             .unwrap_or_else(|| Choice::new(region));
         choice.enabled = true;
         choice.endpoint.get_or_insert_with(|| {
-            let host = RegionConfig::new(choice.region.clone()).endpoint(self.provider);
+            let host = default_endpoint(self.provider, choice.region.code());
             Self::field(host, &mut self._events, window, cx)
         });
         self.choices.insert(0, choice);
@@ -198,9 +201,8 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let p = self.colors;
-        let default = Network::Public
-            .default_host(provider, region.code())
-            .filter(|host| host.as_str() != field.read(cx).value().as_str());
+        let host = default_endpoint(provider, region.code());
+        let changed = host.as_str() != field.read(cx).value().as_str();
         let field = field.clone();
         let input = Input::new(&field).aria_label(strings::ENDPOINT);
         col()
@@ -213,7 +215,7 @@ impl Workspace {
                             .text_size(px(12.))
                             .text_color(p.text),
                     )
-                    .when_some(default, |el, host| {
+                    .when(changed, |el| {
                         let reset = field.clone();
                         el.child(
                             label("Use default")
@@ -309,7 +311,7 @@ impl Workspace {
             rows = rows.child(item);
         }
         if let Some(new) = picker.new_region(&query) {
-            let host = RegionConfig::new(new.clone()).endpoint(picker.provider);
+            let host = default_endpoint(picker.provider, new.code());
             rows = rows.child(
                 row()
                     .id("add-region")

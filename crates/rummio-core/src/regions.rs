@@ -1,5 +1,5 @@
 //! Built-in suggestions and endpoint templates shared by the desktop and storage client.
-use crate::{Network, Provider};
+use crate::Provider;
 use serde::Deserialize;
 use std::{collections::HashMap, sync::LazyLock};
 
@@ -15,7 +15,6 @@ pub struct RegionHint {
 #[serde(deny_unknown_fields)]
 struct Defaults {
     endpoint_template: String,
-    legacy_private_template: Option<String>,
     regions: Vec<RegionHint>,
 }
 
@@ -27,27 +26,14 @@ pub fn suggested_regions(provider: Provider) -> &'static [RegionHint] {
     &CATALOG[&provider].regions
 }
 
-impl Network {
-    pub fn default_host(self, provider: Provider, code: &str) -> Option<String> {
-        let defaults = &CATALOG[&provider];
-        match self {
-            Self::Public => {
-                let host = defaults
-                    .regions
-                    .iter()
-                    .find(|r| r.code == code)
-                    .and_then(|r| r.endpoint.clone())
-                    .unwrap_or_else(|| defaults.endpoint_template.replace("{region}", code));
-                Some(host)
-            }
-            // Only accounts saved by earlier versions use private network mode.
-            Self::Private => defaults
-                .legacy_private_template
-                .as_ref()
-                .map(|template| template.replace("{region}", code)),
-            Self::Custom => None,
-        }
-    }
+pub fn default_endpoint(provider: Provider, code: &str) -> String {
+    let defaults = &CATALOG[&provider];
+    defaults
+        .regions
+        .iter()
+        .find(|r| r.code == code)
+        .and_then(|r| r.endpoint.clone())
+        .unwrap_or_else(|| defaults.endpoint_template.replace("{region}", code))
 }
 
 #[cfg(test)]
@@ -64,16 +50,15 @@ mod tests {
                 assert!(seen.insert(&hint.code));
                 assert!(valid_region_code(&hint.code, false));
                 assert!(!hint.name.trim().is_empty());
-                let host = Network::Public.default_host(provider, &hint.code).unwrap();
+                let host = default_endpoint(provider, &hint.code);
                 https_endpoint(&host).unwrap();
             }
         }
-        for (provider, network, expected) in [
-            (Provider::Tos, Network::Public, "tos-test-1.volces.com"),
-            (Provider::Tos, Network::Private, "tos-test-1.ivolces.com"),
-            (Provider::S3, Network::Public, "s3.test-1.amazonaws.com"),
+        for (provider, expected) in [
+            (Provider::Tos, "tos-test-1.volces.com"),
+            (Provider::S3, "s3.test-1.amazonaws.com"),
         ] {
-            assert_eq!(network.default_host(provider, "test-1").unwrap(), expected);
+            assert_eq!(default_endpoint(provider, "test-1"), expected);
         }
     }
 }

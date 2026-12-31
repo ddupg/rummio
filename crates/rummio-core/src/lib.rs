@@ -3,7 +3,7 @@ pub mod agent;
 pub mod catalog;
 mod format;
 mod regions;
-pub use regions::{RegionHint, suggested_regions};
+pub use regions::{RegionHint, default_endpoint, suggested_regions};
 mod state;
 pub use format::{Detection, Format};
 #[cfg(feature = "parquet")]
@@ -66,19 +66,11 @@ pub enum Error {
     Storage(#[from] rummio_storage::Error),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Network {
-    Public,
-    Private,
-    Custom,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Region {
     pub code: String,
     pub enabled: bool,
-    pub network: Network,
-    pub custom_endpoint: String,
+    pub endpoint: String,
     pub discover: bool,
 }
 
@@ -89,17 +81,6 @@ pub fn valid_region_code(code: &str, s3_compatible: bool) -> bool {
         && code.bytes().all(|b| {
             b.is_ascii_alphanumeric() || b == b'-' || (s3_compatible && matches!(b, b'_' | b'.'))
         })
-}
-
-impl Region {
-    pub fn endpoint(&self, provider: Provider) -> Result<String, Error> {
-        Ok(https_endpoint(
-            &self
-                .network
-                .default_host(provider, &self.code)
-                .unwrap_or_else(|| self.custom_endpoint.clone()),
-        )?)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,11 +123,7 @@ impl Account {
         {
             return Err(Error::InvalidAccount);
         }
-        if self.s3_compatible
-            && (self.provider != Provider::S3
-                || self.regions.len() != 1
-                || self.regions[0].network != Network::Custom)
-        {
+        if self.s3_compatible && (self.provider != Provider::S3 || self.regions.len() != 1) {
             return Err(Error::InvalidAccount);
         }
         let mut seen = std::collections::HashSet::new();
@@ -154,10 +131,7 @@ impl Account {
             if !seen.insert(&r.code) || !valid_region_code(&r.code, self.s3_compatible) {
                 return Err(Error::InvalidAccount);
             }
-            r.endpoint(self.provider)?;
-            if !r.custom_endpoint.is_empty() {
-                https_endpoint(&r.custom_endpoint)?;
-            }
+            https_endpoint(&r.endpoint)?;
         }
         let mut names = std::collections::HashSet::new();
         if self
@@ -185,7 +159,7 @@ impl Account {
             provider: self.provider,
             region: b.region.clone(),
             bucket: b.name.clone(),
-            endpoint: region.endpoint(self.provider)?,
+            endpoint: https_endpoint(&region.endpoint)?,
         })
     }
 }
@@ -271,12 +245,7 @@ impl Client {
             .ok_or(Error::Missing)?;
         let listed = timeout(
             Duration::from_secs(45),
-            rummio_storage::discover(
-                account.provider,
-                &r.code,
-                &r.endpoint(account.provider)?,
-                &creds,
-            ),
+            rummio_storage::discover(account.provider, &r.code, &r.endpoint, &creds),
         )
         .await
         .map_err(|_| rummio_storage::Error::Timeout)??;

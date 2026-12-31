@@ -66,31 +66,22 @@ impl ProviderRegions for Provider {
     }
 }
 
-pub use rummio_core::Network;
 #[derive(Clone, Debug)]
 pub struct RegionConfig {
     pub region: Region,
     pub enabled: bool,
-    pub network: Network,
-    pub custom_endpoint: String,
+    pub endpoint: String,
     pub discover: bool,
 }
 
 impl RegionConfig {
-    pub fn new(region: Region) -> Self {
+    pub fn new(provider: Provider, region: Region) -> Self {
         Self {
+            endpoint: rummio_core::default_endpoint(provider, region.code()),
             region,
             enabled: true,
-            network: Network::Public,
-            custom_endpoint: String::new(),
             discover: true,
         }
-    }
-
-    pub fn endpoint(&self, provider: Provider) -> String {
-        self.network
-            .default_host(provider, self.region.code())
-            .unwrap_or_else(|| self.custom_endpoint.clone())
     }
 }
 
