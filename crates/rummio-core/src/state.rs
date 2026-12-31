@@ -15,7 +15,7 @@ mod macos {
     use security_framework::passwords::{
         delete_generic_password, get_generic_password, set_generic_password,
     };
-    const SERVICE: &str = "com.rummio.cloud-accounts";
+    const SERVICE: &str = "io.github.ddupg.rummio.cloud-accounts";
     pub(super) struct Keychain;
     impl Vault for Keychain {
         fn read(&self, key: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
