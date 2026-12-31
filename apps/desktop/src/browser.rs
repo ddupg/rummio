@@ -536,8 +536,15 @@ impl Browser {
             .find(|c| &c.region == region)
             .ok_or(crate::strings::UNKNOWN_REGION)?;
         let endpoint = endpoint.trim();
-        rummio_core::https_endpoint(endpoint)
+        let normalized = rummio_core::https_endpoint(endpoint)
             .map_err(|_| crate::strings::INVALID_HTTPS_ENDPOINT)?;
+        if config.endpoint != endpoint
+            && rummio_core::https_endpoint(&config.endpoint).as_ref() != Ok(&normalized)
+        {
+            account
+                .buckets
+                .retain(|bucket| bucket.manual || &bucket.region != region);
+        }
         // Persist the address the user confirmed, even if a later catalog changes its default.
         config.endpoint = endpoint.to_owned();
         if let Some(discover) = discover {
@@ -789,6 +796,26 @@ mod tests {
         b.add_bucket(id, BEIJING, "shared").unwrap();
         let dev = b.account(id);
         assert_eq!(dev.visible_buckets(dev.config(BEIJING).unwrap()).count(), 1);
+    }
+
+    #[test]
+    fn endpoint_changes_invalidate_only_discovered_buckets_for_that_region() {
+        let mut b = workspace();
+        let id = AccountId(0);
+        b.add_bucket(id, BEIJING, "manual").unwrap();
+        b.accounts[id.0].buckets.push(Bucket {
+            name: "other".into(),
+            region: SHANGHAI,
+            manual: false,
+        });
+        b.save_endpoint(id, &BEIJING, "https://tos-cn-beijing.volces.com/", None)
+            .unwrap();
+        assert_eq!(b.account(id).bucket_region("shared"), Some(BEIJING));
+        b.save_endpoint(id, &BEIJING, "proxy.example.com", None)
+            .unwrap();
+        assert_eq!(b.account(id).bucket_region("shared"), None);
+        assert_eq!(b.account(id).bucket_region("manual"), Some(BEIJING));
+        assert_eq!(b.account(id).bucket_region("other"), Some(SHANGHAI));
     }
 
     #[test]

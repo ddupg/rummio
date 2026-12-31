@@ -229,39 +229,35 @@ impl State {
         Ok(account)
     }
 
-    // This display copy is never used for authentication. Match the credential
-    // reference as well as the account in case an older build rotated the keys.
-    fn cache_key_id(db: &Connection, key: &str, access_key_id: &str) -> Result<(), Error> {
-        if db.execute(
-            "INSERT INTO account_key_ids(account,credential_ref,access_key_id)
-             SELECT id,credential_ref,?2 FROM accounts WHERE credential_ref=?1
-             ON CONFLICT(account) DO UPDATE SET credential_ref=excluded.credential_ref,
-                                                access_key_id=excluded.access_key_id",
-            params![key, access_key_id],
-        )? != 1
-        {
-            return Err(Error::Stale);
-        }
-        Ok(())
-    }
-
+    // Read the display copy and check the revision in the same SQLite snapshot.
+    // Authentication always reads the sealed credentials independently.
     pub(super) fn access_key_id(&self, id: String, revision: i64) -> Result<String, Error> {
-        let (account, key) = self.resolve_account(&id, revision)?;
-        let db = self.db()?;
-        if let Some(value) = db
+        self.db()?
             .query_row(
-                "SELECT access_key_id FROM account_key_ids WHERE account=?1 AND credential_ref=?2",
-                params![account.id, key],
-                |row| row.get(0),
+                "SELECT k.access_key_id FROM accounts a
+             LEFT JOIN account_key_ids k ON k.account=a.id AND k.credential_ref=a.credential_ref
+             WHERE a.id=?1 AND a.revision=?2",
+                params![id, revision],
+                |row| row.get::<_, Option<String>>(0),
             )
             .optional()?
-        {
-            return Ok(value);
-        }
-        // Only opening settings for a legacy account requires an unlock.
-        let credentials = self.credentials_for(&account, &key)?;
-        Self::cache_key_id(&db, &key, credentials.access_key_id())?;
-        Ok(credentials.access_key_id().to_owned())
+            .ok_or(Error::Stale)?
+            .ok_or(Error::Credentials)
+    }
+
+    fn store_key_id(
+        db: &Connection,
+        id: &str,
+        key: &str,
+        access_key_id: &str,
+    ) -> Result<(), Error> {
+        db.execute(
+            "INSERT INTO account_key_ids(account,credential_ref,access_key_id) VALUES (?1,?2,?3)
+             ON CONFLICT(account) DO UPDATE SET credential_ref=excluded.credential_ref,
+                                                access_key_id=excluded.access_key_id",
+            params![id, key, access_key_id],
+        )?;
+        Ok(())
     }
 
     pub(super) fn credentials_for(
@@ -351,7 +347,7 @@ impl State {
                  ON CONFLICT(account) DO UPDATE SET sealed=excluded.sealed",
                 params![account.id, sealed],
             )?;
-            Self::cache_key_id(&tx, &key, &access_key_id)?;
+            Self::store_key_id(&tx, &account.id, &key, &access_key_id)?;
         }
         tx.commit()?;
         Ok(account)
@@ -665,26 +661,16 @@ mod tests {
     }
 
     #[test]
-    fn legacy_key_id_is_cached_on_demand_and_follows_credential_rotation() {
+    fn visible_key_id_follows_rotation_without_unlocking_credentials() {
         let tmp = tempfile::tempdir().unwrap();
         let vault = Arc::new(FakeVault::default());
         let open = || State::open(tmp.path().join("db"), vault.clone()).unwrap();
         let state = open();
         let mut a = state.save(account("first"), Some(example())).unwrap();
-        state
-            .db()
-            .unwrap()
-            .execute("DROP TABLE account_key_ids", [])
-            .unwrap();
-        let restarted = open();
-        restarted.accounts().unwrap();
-        assert_eq!(vault.reads.load(Ordering::Relaxed), 0);
         assert_eq!(
-            restarted.access_key_id(a.id.clone(), a.revision).unwrap(),
+            open().access_key_id(a.id.clone(), a.revision).unwrap(),
             "test"
         );
-        assert_eq!(vault.reads.load(Ordering::Relaxed), 1);
-
         a.name = "renamed".into();
         let a = open().save(a, None).unwrap();
         assert_eq!(
@@ -704,27 +690,23 @@ mod tests {
                 .unwrap(),
             "new-id"
         );
-        assert_eq!(vault.reads.load(Ordering::Relaxed), 1);
-
-        // A rotation by an older build would leave the previous display copy behind.
-        state
-            .db()
-            .unwrap()
-            .execute(
-                "UPDATE account_key_ids SET credential_ref='old', access_key_id='old-id'",
-                [],
-            )
-            .unwrap();
-        assert_eq!(
-            open().access_key_id(updated.id, updated.revision).unwrap(),
-            "new-id"
-        );
-        assert_eq!(vault.reads.load(Ordering::Relaxed), 2);
+        assert_eq!(vault.reads.load(Ordering::Relaxed), 0);
 
         let bytes = std::fs::read(tmp.path().join("db")).unwrap();
         let contents = String::from_utf8_lossy(&bytes);
         assert!(contents.contains("new-id"));
         assert!(!contents.contains("new-secret") && !contents.contains("new-token"));
+
+        state
+            .db()
+            .unwrap()
+            .execute("DELETE FROM account_key_ids", [])
+            .unwrap();
+        assert!(matches!(
+            open().access_key_id(updated.id, updated.revision),
+            Err(Error::Credentials)
+        ));
+        assert_eq!(vault.reads.load(Ordering::Relaxed), 0);
     }
 
     #[test]

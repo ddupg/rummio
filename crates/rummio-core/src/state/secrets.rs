@@ -148,7 +148,7 @@ impl State {
             {
                 return Err(Error::Stale);
             }
-            Self::cache_key_id(&tx, reference, access_key_id)?;
+            Self::store_key_id(&tx, account, reference, access_key_id)?;
         }
         tx.commit()?;
         Ok(pending.len())
